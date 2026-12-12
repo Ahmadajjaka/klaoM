@@ -516,7 +516,7 @@ class MoallemViewModel(
             val ocrModelId = preferences.value.selectedOcrModelId
             val res = ai.scanDocumentOcr(bitmap, scanModeLabel, ocrModelId)
             _documentOcrState.value = DocumentOcrState.Success(res)
-            repo.logAudit("FIREBASE_OCR_SCAN", "مسح $scanModeLabel عبر ${res.modelUsed} (${res.latencyMs} ms)")
+            repo.logAudit("GROQ_OCR_SCAN", "مسح $scanModeLabel عبر ${res.modelUsed} (${res.latencyMs} ms)")
             showToast("تم استخراج النص بالذكاء الاصطناعي بنجاح")
         } catch (e: GatewayCallException) {
             Log.w(TAG, "OCR scan unavailable: ${e.message}")
