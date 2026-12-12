@@ -386,6 +386,13 @@ interface MoallemDao {
         now: Long = System.currentTimeMillis(),
     )
 
+    @Query("UPDATE local_ai_models SET authToken = :authToken, updatedAt = :now WHERE modelId = :modelId")
+    suspend fun updateLocalModelAuthToken(
+        modelId: String,
+        authToken: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
     @Query("UPDATE local_ai_models SET isActive = CASE WHEN modelId = :modelId THEN 1 ELSE 0 END")
     suspend fun setActiveLocalModel(modelId: String)
 
