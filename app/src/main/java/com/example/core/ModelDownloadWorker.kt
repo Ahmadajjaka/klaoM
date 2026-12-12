@@ -94,7 +94,13 @@ class ModelDownloadWorker(
                     instanceFollowRedirects = false
                     requestMethod = "GET"
                     setRequestProperty("User-Agent", "MoallemPro-Android/1.0")
-                    if (model.authToken.isNotBlank()) {
+                    // Send the HF token only to Hugging Face's own hosts.
+                    // Signed CDN/Xet redirect URLs must not receive the user's token.
+                    val requestHost = URL(currentUrl).host.lowercase()
+                    val isHuggingFaceHost = requestHost == "huggingface.co" ||
+                        requestHost == "www.huggingface.co" ||
+                        requestHost == "hf.co"
+                    if (model.authToken.isNotBlank() && isHuggingFaceHost) {
                         setRequestProperty("Authorization", "Bearer ${model.authToken.trim()}")
                     }
                     if (existingBytes > 0L) {
@@ -143,7 +149,7 @@ class ModelDownloadWorker(
                         "FAILED",
                         existingBytes,
                         model.expectedSizeBytes,
-                        "المستودع محمي ($responseCode) — أضف رمز وصول (Token) أو استخدم نموذجاً مفتوحاً",
+                        "رفض Hugging Face الوصول ($responseCode). تحقق من صلاحية الرمز، ومن قبولك شروط النموذج/طلب الوصول من موقع Hugging Face.",
                     )
                     return@withContext Result.failure()
                 }
