@@ -67,11 +67,17 @@ jobs:
       # GH_TOKEN is the only user-provided secret. The signing keystore is
       # encrypted before it is persisted in the repository.
       - name: Create or Restore Stable Release Signing Key
-        if: github.event_name != 'pull_request' && secrets.GH_TOKEN != ''
+        id: signing
+        if: github.event_name != 'pull_request'
         env:
           SIGNING_TOKEN: ${{ secrets.GH_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${SIGNING_TOKEN:-}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "GH_TOKEN is not configured; skipping signed Release build."
+            exit 0
+          fi
           python -m pip install --quiet cryptography
           mkdir -p .github/signing
           python <<'PY'
@@ -89,7 +95,6 @@ jobs:
               Path("release-signing.jks").write_bytes(plain)
               print("Restored existing encrypted release signing key.")
           else:
-              Path("release.password").write_text(password)
               print("No saved signing key found; a new stable key will be created.")
           Path("signing.env").write_text("STORE_PASSWORD=" + password + "\nKEY_PASSWORD=" + password + "\n")
           PY
@@ -129,15 +134,16 @@ jobs:
             keytool -list -v -keystore release-signing.jks -alias upload -storepass "$STORE_PASSWORD" -keypass "$STORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       - name: Build Signed Release APK
-        if: github.event_name != 'pull_request' && secrets.GH_TOKEN != ''
+        if: steps.signing.outputs.enabled == 'true'
         run: |
           ./gradlew :app:assembleRelease --stacktrace
           cp app/build/outputs/apk/release/*.apk dist-apk/MoallemPro-Release.apk
 
       - name: Upload Signed Release APK
-        if: github.event_name != 'pull_request' && secrets.GH_TOKEN != ''
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MoallemPro-Release-APK
