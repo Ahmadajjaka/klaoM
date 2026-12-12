@@ -39,6 +39,18 @@ jobs:
             base64 -d debug.keystore.base64 > debug.keystore
             echo "Decoded debug.keystore from debug.keystore.base64"
           fi
+          # AI Studio projects may reference a local debug keystore that is not committed.
+          # Generate the standard Android debug keystore so CI can always build Debug APKs.
+          if [ ! -s "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA -keysize 2048 -validity 10000
+            echo "Generated missing debug.keystore for CI"
+          fi
           if [ -f "debug.keystore" ]; then
             echo "### Debug Keystore Fingerprints (Firebase)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
