@@ -178,7 +178,6 @@ class HybridAiEngine(
     private val dao: MoallemDao,
     private val localLlmRunner: LocalLlmRunner,
     private val gatewayClient: MamoGatewayClient,
-    private val firebaseAiClient: FirebaseAiLogicClient = FirebaseAiLogicClient(),
 ) : AiProvider {
 
     private val chatSystemPrompt = """
@@ -260,7 +259,7 @@ class HybridAiEngine(
         }
 
         // 2. CLOUD CHAT: Always honor the model selected in Groq Model Center.
-        // Do not route this chat path through Firebase AI Logic / Gemini.
+        // Route this cloud chat path only through the selected Groq model.
         if (offlineOnly || !allowCloudFallback) {
             emit(buildHonestOfflineTemplate(taskCategory, userPrompt))
             return@flow
