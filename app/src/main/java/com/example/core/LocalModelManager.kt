@@ -79,6 +79,10 @@ class LocalModelManager(
         }
     }
 
+    suspend fun updateModelAuthToken(modelId: String, token: String) = withContext(Dispatchers.IO) {
+        dao.updateLocalModelAuthToken(modelId, token.trim())
+    }
+
     suspend fun pauseDownload(model: LocalAiModelEntity) = withContext(Dispatchers.IO) {
         workManager.cancelUniqueWork(ModelDownloadWorker.uniqueWorkName(model.modelId))
         val partFile = File(modelsDir(), "${model.fileName.ifBlank { "${model.modelId}.task" }}.part")
