@@ -1,0 +1,304 @@
+package com.example
+
+import com.example.core.VoiceActionIntent
+import com.example.core.VoiceCommandParser
+import com.example.data.MoallemRepository
+import com.example.database.AssessmentCategoryEntity
+import com.example.database.AttendanceRecordEntity
+import com.example.database.GradeEntryEntity
+import com.example.database.MoallemDao
+import com.example.database.SchoolClassEntity
+import com.example.database.StudentEntity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import java.lang.reflect.Proxy
+
+class MoallemUnitTest {
+
+    private fun stubRepository(): MoallemRepository {
+        val dummyDao = Proxy.newProxyInstance(
+            MoallemDao::class.java.classLoader,
+            arrayOf(MoallemDao::class.java),
+        ) { _, method, _ ->
+            if (method.returnType == Flow::class.java) emptyFlow<Any>()
+            else throw UnsupportedOperationException("Not called in pure calculation test: ${method.name}")
+        } as MoallemDao
+        return MoallemRepository(dummyDao)
+    }
+
+    @Test
+    fun computeClassAnalytics_calculatesWeightedAveragesRankingsAndAttendance() {
+        val repo = stubRepository()
+        val schoolClass = SchoolClassEntity(
+            id = 1L,
+            name = "التاسع الأساسي",
+            stage = "المرحلة الإعدادية",
+            subject = "الرياضيات",
+            passPercentage = 60.0,
+        )
+        val s1 = StudentEntity(id = 10L, classId = 1L, fullName = "سارة العلي")
+        val s2 = StudentEntity(id = 11L, classId = 1L, fullName = "عمر الحسن")
+
+        val catDaily = AssessmentCategoryEntity(id = 100L, classId = 1L, name = "مذاكرة", categoryType = "DAILY", maxScore = 20.0, weightPercent = 40.0)
+        val catTerm = AssessmentCategoryEntity(id = 101L, classId = 1L, name = "فصلي", categoryType = "TERM", maxScore = 60.0, weightPercent = 60.0)
+
+        // Sara: 20/20 (100% * 40) + 54/60 (90% * 60) = 94%
+        // Omar: 10/20 (50% * 40) + 30/60 (50% * 60) = 50% (needs support)
+        val grades = listOf(
+            GradeEntryEntity(id = 1L, classId = 1L, studentId = 10L, categoryId = 100L, score = 20.0, maxScore = 20.0),
+            GradeEntryEntity(id = 2L, classId = 1L, studentId = 10L, categoryId = 101L, score = 54.0, maxScore = 60.0),
+            GradeEntryEntity(id = 3L, classId = 1L, studentId = 11L, categoryId = 100L, score = 10.0, maxScore = 20.0),
+            GradeEntryEntity(id = 4L, classId = 1L, studentId = 11L, categoryId = 101L, score = 30.0, maxScore = 60.0),
+        )
+        val attendance = listOf(
+            AttendanceRecordEntity(id = 1L, classId = 1L, studentId = 10L, dateIso = "2026-10-01", status = "PRESENT"),
+            AttendanceRecordEntity(id = 2L, classId = 1L, studentId = 11L, dateIso = "2026-10-01", status = "ABSENT"),
+            AttendanceRecordEntity(id = 3L, classId = 1L, studentId = 11L, dateIso = "2026-10-02", status = "ABSENT"),
+            AttendanceRecordEntity(id = 4L, classId = 1L, studentId = 11L, dateIso = "2026-10-03", status = "ABSENT"),
+        )
+
+        val summary = repo.computeClassAnalytics(
+            schoolClass = schoolClass,
+            students = listOf(s1, s2),
+            categories = listOf(catDaily, catTerm),
+            grades = grades,
+            attendance = attendance,
+        )
+
+        assertEquals(2, summary.studentCount)
+        assertEquals(72.0, summary.averagePercent, 0.01)
+        assertEquals(50.0, summary.passRate, 0.01)
+        assertEquals(94.0, summary.highestPercent, 0.01)
+        assertEquals(50.0, summary.lowestPercent, 0.01)
+        assertEquals(10L, summary.rankedStudents.first().student.id)
+        assertEquals(1, summary.rankedStudents.first().rank)
+        assertEquals(1, summary.supportNeededStudents.size)
+        assertEquals(11L, summary.supportNeededStudents.first().student.id)
+        assertEquals(1, summary.chronicAbsentStudents.size)
+        assertEquals(11L, summary.chronicAbsentStudents.first().student.id)
+    }
+
+    @Test
+    fun voiceCommandParser_blocksSensitiveDeleteCommands() {
+        val result = VoiceCommandParser.parse("احذف الطالب أحمد الآن")
+        assertTrue(result is VoiceActionIntent.RequiresConfirmation)
+    }
+
+    @Test
+    fun voiceCommandParser_routesExamAndLessonAndAbsenceIntents() {
+        val examIntent = VoiceCommandParser.parse("أنشئ امتحان فيزياء للصف العاشر")
+        assertTrue(examIntent is VoiceActionIntent.OpenExamBuilder)
+
+        val lessonIntent = VoiceCommandParser.parse("حضّر درس المعادلات التربيعية")
+        assertTrue(lessonIntent is VoiceActionIntent.AskAiAssistant)
+        assertEquals("LESSON_PREP", (lessonIntent as VoiceActionIntent.AskAiAssistant).taskCategory)
+
+        val absentIntent = VoiceCommandParser.parse("سجل غياب الطالب خالد")
+        assertTrue(absentIntent is VoiceActionIntent.MarkStudentAbsent)
+        assertFalse((absentIntent as VoiceActionIntent.MarkStudentAbsent).studentNameHint.isBlank())
+    }
+
+    @Test
+    fun backupCodec_roundTripsEncryptedAndQuickJsonPayloads() {
+        val sampleJson = """{"app":"MoallemPro","version":2,"classes":[{"name":"العاشر العلمي"}]}"""
+        val rawPlain = sampleJson.toByteArray(Charsets.UTF_8)
+
+        // 1. Quick unencrypted JSON mode
+        assertFalse(com.example.core.BackupCodec.isEncryptedPayload(rawPlain))
+        val decodedQuick = String(
+            com.example.core.BackupCodec.decodePayloadToBytes(rawPlain, passphrase = null),
+            Charsets.UTF_8,
+        )
+        assertEquals(sampleJson, decodedQuick)
+
+        // 2. AES-256-GCM Encrypted mode
+        val encrypted = com.example.core.BackupCodec.encryptJsonBytes(rawPlain, "moallem2026")
+        assertTrue(com.example.core.BackupCodec.isEncryptedPayload(encrypted))
+        val decodedEncrypted = String(
+            com.example.core.BackupCodec.decodePayloadToBytes(encrypted, "moallem2026"),
+            Charsets.UTF_8,
+        )
+        assertEquals(sampleJson, decodedEncrypted)
+
+        // 3. Wrong passphrase must fail cleanly
+        var failed = false
+        try {
+            com.example.core.BackupCodec.decodePayloadToBytes(encrypted, "wrongpass")
+        } catch (_: Exception) {
+            failed = true
+        }
+        assertTrue(failed)
+    }
+
+    @Test
+    fun mamoGatewayProtocol_exposesExpectedEndpointsAndVerifiedCatalog() {
+        assertEquals("https://bav.ghifaramamo.workers.dev", com.example.core.MamoGatewayProtocol.BASE_URL)
+        assertEquals("https://bav.ghifaramamo.workers.dev/chat", com.example.core.MamoGatewayProtocol.CHAT_URL)
+        assertEquals("https://bav.ghifaramamo.workers.dev/health", com.example.core.MamoGatewayProtocol.HEALTH_URL)
+        assertEquals("https://bav.ghifaramamo.workers.dev/models", com.example.core.MamoGatewayProtocol.MODELS_URL)
+        assertEquals("openai/gpt-oss-120b", com.example.core.MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID)
+        assertEquals("meta-llama/llama-4-scout-17b-16e-instruct", com.example.core.MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID)
+
+        val ids = com.example.core.MamoGatewayProtocol.VERIFIED_GROQ_MODELS.map { it.id }
+        assertTrue("llama-3.3-70b-versatile" in ids)
+        assertTrue("openai/gpt-oss-120b" in ids)
+        assertTrue("openai/gpt-oss-20b" in ids)
+        assertTrue("qwen/qwen3-32b" in ids)
+        assertTrue("meta-llama/llama-4-scout-17b-16e-instruct" in ids)
+
+        val ocrModel = com.example.core.MamoGatewayProtocol.VERIFIED_GROQ_MODELS.first {
+            it.id == com.example.core.MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID
+        }
+        assertTrue(ocrModel.supportsVisionOcr)
+
+        assertEquals(
+            "https://bav.ghifaramamo.workers.dev",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("  "),
+        )
+        assertEquals(
+            "https://bav.ghifaramamo.workers.dev",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("bav.ghifaramamo.workers.dev/"),
+        )
+        assertEquals(
+            "https://custom.example.workers.dev",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("https://custom.example.workers.dev///"),
+        )
+    }
+
+    @Test
+    fun numeralFormatter_convertsBetweenWesternAndEasternPreservingUrls() {
+        val sample = "السؤال 12 من 40 علامة https://example.com/v2/exam"
+        val eastern = com.example.core.NumeralFormatter.format(sample, com.example.core.NumeralStyle.EASTERN_ARABIC)
+        assertEquals("السؤال ١٢ من ٤٠ علامة https://example.com/v2/exam", eastern)
+
+        val backToWestern = com.example.core.NumeralFormatter.format(eastern, com.example.core.NumeralStyle.WESTERN)
+        assertEquals(sample, backToWestern)
+
+        assertEquals("٢٠", com.example.core.NumeralFormatter.formatScore(20.0, com.example.core.NumeralStyle.EASTERN_ARABIC))
+        assertEquals("2.5", com.example.core.NumeralFormatter.formatScore(2.5, com.example.core.NumeralStyle.WESTERN))
+
+        assertEquals("أ", com.example.core.NumeralFormatter.optionPrefix(0, com.example.core.QuestionLanguage.AR))
+        assertEquals("A", com.example.core.NumeralFormatter.optionPrefix(0, com.example.core.QuestionLanguage.EN))
+        assertEquals("B", com.example.core.NumeralFormatter.optionPrefix(1, com.example.core.QuestionLanguage.FR))
+    }
+
+    @Test
+    fun parsePageRange_handlesRangesArabicDigitsAndClamping() {
+        assertEquals(
+            listOf(1, 2, 3, 4, 5),
+            com.example.core.NumeralFormatter.parsePageRange("الكل", 5),
+        )
+        assertEquals(
+            listOf(1, 2, 3, 5),
+            com.example.core.NumeralFormatter.parsePageRange("1-3, 5, 99", 6),
+        )
+        assertEquals(
+            listOf(2, 3, 4, 7),
+            com.example.core.NumeralFormatter.parsePageRange("٢-٤، ٧", 10),
+        )
+    }
+
+    @Test
+    fun builtInExamTemplates_containsRichStarterLibrary() {
+        val templates = com.example.database.MoallemDatabase.BUILTIN_EXAM_TEMPLATES
+        assertTrue(templates.size >= 8)
+        assertTrue(templates.any { it.questionLanguage == "EN" })
+        assertTrue(templates.any { it.numeralStyle == "EASTERN_ARABIC" })
+    }
+
+    @Test
+    fun userEntitlementAndAccessDecision_enforcesDefaultsProFeaturesAndAdminOverride() {
+        val config = com.example.data.AiSettingsConfig(
+            chatEnabled = true,
+            examGenEnabled = true,
+            chatRequiresPro = false,
+            examGenRequiresPro = true,
+            freeUsageLimit = 10L,
+            proUsageLimit = 500L,
+        )
+        val freeUser = com.example.data.UserEntitlementDoc(
+            userId = "u1",
+            email = "teacher@school.edu",
+            tier = "FREE",
+            usageCount = 3L,
+            bonusCredits = 2L,
+        )
+        assertEquals(12L, freeUser.effectiveLimit(config))
+        assertEquals(9L, freeUser.remainingUses(config))
+
+        // Chat is allowed on FREE within quota; Exam Gen requires PRO
+        val chatAllowed = evaluatePureAccess(com.example.data.AiFeatureKind.CHAT, config, freeUser, isAdmin = false)
+        assertTrue(chatAllowed is com.example.data.AiAccessDecision.Allowed)
+        val examBlocked = evaluatePureAccess(com.example.data.AiFeatureKind.EXAM_GEN, config, freeUser, isAdmin = false)
+        assertTrue(examBlocked is com.example.data.AiAccessDecision.RequiresProUpgrade)
+
+        // Exhausted quota blocks FREE user
+        val exhaustedUser = freeUser.copy(usageCount = 12L)
+        val exhausted = evaluatePureAccess(com.example.data.AiFeatureKind.CHAT, config, exhaustedUser, isAdmin = false)
+        assertTrue(exhausted is com.example.data.AiAccessDecision.QuotaExhausted)
+
+        // PRO user can access PRO features within Pro quota
+        val proUser = freeUser.copy(tier = "PRO", usageCount = 50L)
+        val proExam = evaluatePureAccess(com.example.data.AiFeatureKind.EXAM_GEN, config, proUser, isAdmin = false)
+        assertTrue(proExam is com.example.data.AiAccessDecision.Allowed)
+
+        // Admin always has unlimited access
+        val adminAccess = evaluatePureAccess(com.example.data.AiFeatureKind.EXAM_GEN, config.copy(examGenEnabled = false), exhaustedUser, isAdmin = true)
+        assertTrue(adminAccess is com.example.data.AiAccessDecision.Allowed && adminAccess.isUnlimitedAdmin)
+    }
+
+    private fun evaluatePureAccess(
+        feature: com.example.data.AiFeatureKind,
+        config: com.example.data.AiSettingsConfig,
+        entitlement: com.example.data.UserEntitlementDoc,
+        isAdmin: Boolean,
+    ): com.example.data.AiAccessDecision {
+        if (!config.isFeatureEnabled(feature) && !isAdmin) {
+            return com.example.data.AiAccessDecision.FeatureDisabledByAdmin(feature)
+        }
+        if (isAdmin) {
+            return com.example.data.AiAccessDecision.Allowed(remainingUses = 999_999L, isUnlimitedAdmin = true)
+        }
+        if (entitlement.aiBlocked) {
+            return com.example.data.AiAccessDecision.BlockedByAdmin
+        }
+        if (config.doesFeatureRequirePro(feature) && !entitlement.isPro()) {
+            return com.example.data.AiAccessDecision.RequiresProUpgrade(feature)
+        }
+        val limit = entitlement.effectiveLimit(config)
+        val remaining = (limit - entitlement.usageCount).coerceAtLeast(0L)
+        if (remaining <= 0L) {
+            return com.example.data.AiAccessDecision.QuotaExhausted(used = entitlement.usageCount, limit = limit)
+        }
+        return com.example.data.AiAccessDecision.Allowed(remainingUses = remaining, isUnlimitedAdmin = false)
+    }
+
+    @Test
+    fun appFingerprintReport_formatsCompleteFirebaseSummary() {
+        val report = com.example.core.AppFingerprintReport(
+            packageName = "com.aistudio.moallempro.k7v4qx",
+            versionName = "1.0",
+            versionCode = 1L,
+            buildType = "DEBUG",
+            isDebug = true,
+            sha1 = "90:90:CD:A8:49:6A:A9:40:E6:F8:BC:03:3D:4F:B9:68:D0:FE:CA:19",
+            sha1PlainLower = "9090cda8496aa940e6f8bc033d4fb968d0feca19",
+            sha256 = "9F:AA:68:FB:9F:F8:B2:93:72:8D:D6:E6:E6:92:81:0F:45:36:50:25:C0:17:8D:EC:6C:20:03:2B:D3:64:5B:72",
+            firebaseProjectId = "gen-lang-client-0920071919",
+            firebaseAppId = "1:467786738071:android:704a1d0022ddc0d91e3cd2",
+            firestoreDatabaseId = "ai-studio-android-pro-c9da5e56-5751-43b8-af9c-ff58a38191cf",
+            appCheckDebugToken = "test-debug-token-uuid",
+            deviceSummary = "Google Pixel • Android 15 (SDK 35)",
+        )
+        val formatted = report.formatForClipboard()
+        assertTrue(formatted.contains("SHA-1: 90:90:CD:A8"))
+        assertTrue(formatted.contains("SHA-256: 9F:AA:68:FB"))
+        assertTrue(formatted.contains("com.aistudio.moallempro.k7v4qx"))
+        assertTrue(formatted.contains("test-debug-token-uuid"))
+        assertTrue(formatted.contains("gen-lang-client-0920071919"))
+    }
+}

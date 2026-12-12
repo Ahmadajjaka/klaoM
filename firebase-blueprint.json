@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "AiSettingsConfig": {
+      "title": "AiSettingsConfig",
+      "description": "Global AI feature toggles, Pro tier gating, subscription pricing, and usage quotas controlled exclusively by admin bebbsjs587@gmail.com.",
+      "type": "object",
+      "properties": {
+        "chatEnabled": { "type": "boolean", "description": "Enable/disable AI Assistant Chat globally." },
+        "examGenEnabled": { "type": "boolean", "description": "Enable/disable AI Exam Generator globally." },
+        "bookExtractorEnabled": { "type": "boolean", "description": "Enable/disable Book/PDF Page Question Extractor globally." },
+        "ocrGradingEnabled": { "type": "boolean", "description": "Enable/disable OCR Scanner and AI Paper Grading globally." },
+        "templateCloneEnabled": { "type": "boolean", "description": "Enable/disable AI Template Style Cloning globally." },
+        "chatRequiresPro": { "type": "boolean", "description": "Whether AI Assistant Chat requires Pro plan." },
+        "examGenRequiresPro": { "type": "boolean", "description": "Whether AI Exam Generator requires Pro plan." },
+        "bookExtractorRequiresPro": { "type": "boolean", "description": "Whether Book/PDF Page Extractor requires Pro plan." },
+        "ocrGradingRequiresPro": { "type": "boolean", "description": "Whether OCR & AI Grading require Pro plan." },
+        "templateCloneRequiresPro": { "type": "boolean", "description": "Whether AI Template Cloning requires Pro plan." },
+        "subscriptionPrice": { "type": "number", "description": "Pro subscription price set by admin." },
+        "currencyCode": { "type": "string", "description": "Currency symbol or code (e.g. USD, SAR, SYP)." },
+        "billingPeriodLabel": { "type": "string", "description": "Subscription duration label (e.g. شهري, سنوي)." },
+        "paymentInstructions": { "type": "string", "description": "Instructions shown to teachers requesting Pro upgrade." },
+        "supportContact": { "type": "string", "description": "Contact email, phone, or handle for Pro activation." },
+        "freeUsageLimit": { "type": "integer", "description": "Total AI usage count allowed for FREE users." },
+        "proUsageLimit": { "type": "integer", "description": "Total AI usage count allowed for PRO users." },
+        "updatedByEmail": { "type": "string", "description": "Admin email that last modified settings." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "chatEnabled",
+        "examGenEnabled",
+        "bookExtractorEnabled",
+        "ocrGradingEnabled",
+        "templateCloneEnabled",
+        "chatRequiresPro",
+        "examGenRequiresPro",
+        "bookExtractorRequiresPro",
+        "ocrGradingRequiresPro",
+        "templateCloneRequiresPro",
+        "subscriptionPrice",
+        "currencyCode",
+        "billingPeriodLabel",
+        "paymentInstructions",
+        "supportContact",
+        "freeUsageLimit",
+        "proUsageLimit",
+        "updatedByEmail",
+        "updatedAt"
+      ]
+    },
+    "UserEntitlement": {
+      "title": "UserEntitlement",
+      "description": "Per-user AI tier (FREE/PRO), usage quota counter, bonus credits, and Pro upgrade request state. All teacher educational records stay local in Room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the signed-in teacher." },
+        "email": { "type": "string", "description": "Google account email." },
+        "displayName": { "type": "string", "description": "Google account display name." },
+        "tier": { "type": "string", "enum": ["FREE", "PRO"], "description": "Subscription tier managed by admin." },
+        "usageCount": { "type": "integer", "description": "Consumed cloud AI requests count." },
+        "bonusCredits": { "type": "integer", "description": "Extra AI requests granted by admin." },
+        "aiBlocked": { "type": "boolean", "description": "Whether admin has paused cloud AI access for this user." },
+        "upgradeStatus": { "type": "string", "enum": ["NONE", "PENDING", "APPROVED", "REJECTED"], "description": "Pro upgrade request status." },
+        "upgradeNote": { "type": "string", "description": "Teacher note or receipt reference for upgrade request." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable server creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "tier",
+        "usageCount",
+        "bonusCredits",
+        "aiBlocked",
+        "upgradeStatus",
+        "upgradeNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AiSettingsConfig" },
+      "description": "Global AI settings document (/app_config/ai_settings) readable by signed-in users and writable only by admin bebbsjs587@gmail.com."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserEntitlement" },
+      "description": "Per-user AI quota, subscription tier, and upgrade requests. Isolated per userId with full admin oversight."
+    }
+  }
+}

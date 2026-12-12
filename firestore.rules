@@ -1,0 +1,162 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Admin access requires verified admin email bebbsjs587@gmail.com
+    function isAdmin() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email == 'bebbsjs587@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidAiSettings(data) {
+      return data.keys().hasAll([
+               'chatEnabled', 'examGenEnabled', 'bookExtractorEnabled',
+               'ocrGradingEnabled', 'templateCloneEnabled',
+               'chatRequiresPro', 'examGenRequiresPro', 'bookExtractorRequiresPro',
+               'ocrGradingRequiresPro', 'templateCloneRequiresPro',
+               'subscriptionPrice', 'currencyCode', 'billingPeriodLabel',
+               'paymentInstructions', 'supportContact',
+               'freeUsageLimit', 'proUsageLimit', 'updatedByEmail', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'chatEnabled', 'examGenEnabled', 'bookExtractorEnabled',
+               'ocrGradingEnabled', 'templateCloneEnabled',
+               'chatRequiresPro', 'examGenRequiresPro', 'bookExtractorRequiresPro',
+               'ocrGradingRequiresPro', 'templateCloneRequiresPro',
+               'subscriptionPrice', 'currencyCode', 'billingPeriodLabel',
+               'paymentInstructions', 'supportContact',
+               'freeUsageLimit', 'proUsageLimit', 'updatedByEmail', 'updatedAt'
+             ]) &&
+             data.chatEnabled is bool &&
+             data.examGenEnabled is bool &&
+             data.bookExtractorEnabled is bool &&
+             data.ocrGradingEnabled is bool &&
+             data.templateCloneEnabled is bool &&
+             data.chatRequiresPro is bool &&
+             data.examGenRequiresPro is bool &&
+             data.bookExtractorRequiresPro is bool &&
+             data.ocrGradingRequiresPro is bool &&
+             data.templateCloneRequiresPro is bool &&
+             (data.subscriptionPrice is float || data.subscriptionPrice is int) &&
+             data.subscriptionPrice >= 0 && data.subscriptionPrice <= 100000000 &&
+             data.currencyCode is string && data.currencyCode.size() >= 1 && data.currencyCode.size() <= 20 &&
+             data.billingPeriodLabel is string && data.billingPeriodLabel.size() >= 1 && data.billingPeriodLabel.size() <= 40 &&
+             data.paymentInstructions is string && data.paymentInstructions.size() <= 1000 &&
+             data.supportContact is string && data.supportContact.size() <= 120 &&
+             data.freeUsageLimit is int && data.freeUsageLimit >= 0 && data.freeUsageLimit <= 100000 &&
+             data.proUsageLimit is int && data.proUsageLimit >= 0 && data.proUsageLimit <= 1000000 &&
+             data.updatedByEmail is string && data.updatedByEmail.size() <= 160 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserEntitlement(data) {
+      return data.keys().hasAll([
+               'userId', 'email', 'displayName', 'tier',
+               'usageCount', 'bonusCredits', 'aiBlocked',
+               'upgradeStatus', 'upgradeNote', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'displayName', 'tier',
+               'usageCount', 'bonusCredits', 'aiBlocked',
+               'upgradeStatus', 'upgradeNote', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.userId) &&
+             data.email is string && data.email.size() <= 160 &&
+             data.displayName is string && data.displayName.size() <= 120 &&
+             data.tier in ['FREE', 'PRO'] &&
+             data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 10000000 &&
+             data.bonusCredits is int && data.bonusCredits >= 0 && data.bonusCredits <= 10000000 &&
+             data.aiBlocked is bool &&
+             data.upgradeStatus in ['NONE', 'PENDING', 'APPROVED', 'REJECTED'] &&
+             data.upgradeNote is string && data.upgradeNote.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Global AI Config: Signed-in users can read the active settings doc; ONLY verified admin can write
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId) && configId == 'ai_settings';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(configId) && configId == 'ai_settings' && isValidAiSettings(incoming());
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    // User Entitlement & Quota docs (PII protected: owner or admin only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Create: User initializes their own record strictly as FREE with 0 usage and no escalation
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidUserEntitlement(incoming()) &&
+                       incoming().tier == 'FREE' &&
+                       incoming().usageCount == 0 &&
+                       incoming().bonusCredits == 0 &&
+                       incoming().aiBlocked == false &&
+                       incoming().upgradeStatus == 'NONE';
+
+      // Update: Admin has full control over tier/credits/status; Owner can only sync identity,
+      // increment usage by +1, or submit a PENDING upgrade request without escalating tier/credits.
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserEntitlement(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'email', 'displayName', 'tier', 'usageCount', 'bonusCredits',
+                             'aiBlocked', 'upgradeStatus', 'upgradeNote', 'updatedAt'
+                           ])
+                         ) || (
+                           isOwner(userId) &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']) ||
+                             (
+                               incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
+                               incoming().usageCount == existing().usageCount + 1
+                             ) ||
+                             (
+                               incoming().diff(existing()).affectedKeys().hasOnly(['upgradeStatus', 'upgradeNote', 'updatedAt']) &&
+                               incoming().upgradeStatus == 'PENDING'
+                             )
+                           )
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+  }
+}

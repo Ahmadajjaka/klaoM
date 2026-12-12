@@ -1,0 +1,6 @@
+{
+  "name": "مُعلِّم Pro",
+  "description": "منصة المعلم الذكية الشاملة لإدارة الصفوف والطلاب والحضور والدرجات ومساعد الذكاء الاصطناعي والامتحانات والتصحيح الذكي والمستندات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
