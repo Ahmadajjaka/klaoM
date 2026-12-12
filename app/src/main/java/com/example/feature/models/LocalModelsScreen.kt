@@ -46,6 +46,7 @@ fun LocalModelsScreen(
 
     var showCustomUrlDialog by remember { mutableStateOf(false) }
     var deleteModelTarget by remember { mutableStateOf<LocalAiModelEntity?>(null) }
+    var tokenModelTarget by remember { mutableStateOf<LocalAiModelEntity?>(null) }
     var pendingDownloadAfterPermission by remember { mutableStateOf<LocalAiModelEntity?>(null) }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -244,6 +245,7 @@ fun LocalModelsScreen(
                     onPause = { viewModel.pauseModelDownload(model) },
                     onActivate = { viewModel.activateLocalModel(model) },
                     onDeleteOrCancel = { deleteModelTarget = model },
+                    onEditToken = { tokenModelTarget = model },
                 )
             }
 
@@ -257,6 +259,17 @@ fun LocalModelsScreen(
             onAdd = { name, url, desc, token, startNow ->
                 viewModel.addCustomModelUrl(name, url, desc, token, autoStart = startNow)
                 showCustomUrlDialog = false
+            },
+        )
+    }
+
+    tokenModelTarget?.let { target ->
+        EditModelAccessTokenDialog(
+            model = target,
+            onDismiss = { tokenModelTarget = null },
+            onSave = { token ->
+                viewModel.saveModelAccessToken(target, token)
+                tokenModelTarget = null
             },
         )
     }
@@ -286,6 +299,7 @@ private fun LocalModelCard(
     onPause: () -> Unit,
     onActivate: () -> Unit,
     onDeleteOrCancel: () -> Unit,
+    onEditToken: () -> Unit,
 ) {
     val ext = LocalMoallemColors.current
     val progress = remember(model.downloadedBytes, model.expectedSizeBytes) {
@@ -396,6 +410,18 @@ private fun LocalModelCard(
                     text = model.errorMessage,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onEditToken,
+                modifier = Modifier.fillMaxWidth().testTag("hf_token_${model.modelId}"),
+            ) {
+                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (model.authToken.isNotBlank()) tr("تغيير / حذف رمز Hugging Face المحفوظ", "Update / remove saved Hugging Face token")
+                    else tr("إضافة رمز Hugging Face لتحميل النموذج", "Add Hugging Face token for download")
                 )
             }
 
@@ -549,6 +575,50 @@ private fun AddCustomModelUrlDialog(
             TextButton(onClick = onDismiss) {
                 Text(tr("إلغاء", "Cancel"))
             }
+        },
+    )
+}
+
+@Composable
+private fun EditModelAccessTokenDialog(
+    model: LocalAiModelEntity,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var token by remember(model.modelId) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("رمز Hugging Face", "Hugging Face Access Token")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (model.authToken.isNotBlank())
+                        tr("يوجد رمز محفوظ لهذا النموذج. أدخل رمزاً جديداً لاستبداله، أو اترك الحقل فارغاً واضغط حفظ لإزالته.", "A token is already saved for this model. Enter a new one to replace it, or leave blank and save to remove it.")
+                    else
+                        tr("ألصق رمز الوصول من Hugging Face. يجب أن يكون لديك إذن للوصول إلى النموذج، وقد تحتاج لقبول شروط النموذج من موقع Hugging Face أولاً.", "Paste your Hugging Face access token. You must have permission to access the model and may need to accept its terms on Hugging Face first.")
+                )
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text(tr("hf_… رمز الوصول", "hf_… Access token")) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("hf_access_token_input"),
+                )
+                Text(
+                    tr("سيُحفظ محلياً على هذا الجهاز ويُرسل فقط إلى نطاق Hugging Face أثناء تنزيل النموذج.", "Stored locally on this device and sent only to Hugging Face during model download."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(token.trim()) }, modifier = Modifier.testTag("save_hf_token_button")) {
+                Text(tr("حفظ الرمز", "Save Token"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(tr("إلغاء", "Cancel")) }
         },
     )
 }
