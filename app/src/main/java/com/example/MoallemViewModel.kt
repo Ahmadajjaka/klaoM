@@ -1100,10 +1100,14 @@ class MoallemViewModel(
         viewModelScope.launch {
             _aiStreamState.value = AiStreamState.Loading
             try {
-                val offlineOnly = preferences.value.preferredAiMode == "OFFLINE_ONLY"
-                val allowCloud = preferences.value.allowCloudAiFallback
-                val willUseCloud = !(offlineOnly || !allowCloud || hasReadyLocalOnDeviceModel())
-                if (willUseCloud && !ensureCloudAiAccessAndConsume(AiFeatureKind.CHAT) { msg ->
+                val prefs = preferences.value
+                val offlineOnly = prefs.preferredAiMode == "OFFLINE_ONLY"
+                val allowCloud = prefs.allowCloudAiFallback
+                // The Assistant screen must honor the selected Groq model even when a
+                // downloaded local model is active. Local inference is used only when
+                // the user explicitly disables cloud mode.
+                val useGroqGateway = !offlineOnly && allowCloud
+                if (useGroqGateway && !ensureCloudAiAccessAndConsume(AiFeatureKind.CHAT) { msg ->
                         _aiStreamState.value = AiStreamState.Error(msg)
                     }
                 ) return@launch
@@ -1125,11 +1129,38 @@ class MoallemViewModel(
                     if (subjectHint.isNotBlank()) append(" المادة: $subjectHint.")
                 }
 
-                val gatewayModelId = preferences.value.selectedGroqModelId
+                val gatewayModelId = prefs.selectedGroqModelId.ifBlank { "openai/gpt-oss-120b" }
                 var finalOutput = ""
-                ai.streamChat(taskCategory, contextText, prior, prompt, offlineOnly, allowCloud, gatewayModelId).collect { partial ->
-                    finalOutput = partial
-                    _aiStreamState.value = AiStreamState.Streaming(partial)
+                if (useGroqGateway) {
+                    val systemPrompt = """
+                        أنت «مُعلِّم PRO»، مساعد تعليمي احترافي للمدرسين.
+                        أجب بلغة المدرس، بدقة تربوية وعلمية، ونظّم الإجابة بعناوين ونقاط واضحة.
+                        لا تخترع مراجع أو أرقام صفحات رسمية غير متاحة.
+                        سياق المدرس والمنهاج: $contextText
+                        نوع المهمة: $taskCategory
+                    """.trimIndent()
+                    val messages = buildList {
+                        add("system" to systemPrompt)
+                        prior.takeLast(20).forEach { (role, content) ->
+                            add((if (role == "model" || role == "assistant") "assistant" else "user") to content)
+                        }
+                        add("user" to prompt)
+                    }
+                    // Direct Gateway call: no Firebase AI Logic / Gemini fallback on this screen.
+                    val (reply, actualModel) = container.mamoGateway.chat(
+                        modelId = gatewayModelId,
+                        messages = messages,
+                    )
+                    finalOutput = "$reply\n\n— تمت الإجابة عبر Groq: $actualModel"
+                    _aiStreamState.value = AiStreamState.Streaming(finalOutput)
+                } else {
+                    ai.streamChat(
+                        taskCategory, contextText, prior, prompt,
+                        offlineOnly, allowCloud, gatewayModelId
+                    ).collect { partial ->
+                        finalOutput = partial
+                        _aiStreamState.value = AiStreamState.Streaming(partial)
+                    }
                 }
 
                 if (finalOutput.isNotBlank()) {
@@ -1146,7 +1177,7 @@ class MoallemViewModel(
                     _aiStreamState.value = AiStreamState.Error("لم يتم استلام رد من المساعد.")
                 }
             } catch (e: GatewayCallException) {
-                Log.e(TAG, "MAMO Gateway chat failed", e)
+                Log.e(TAG, "MAMO Groq Gateway chat failed", e)
                 _aiStreamState.value = AiStreamState.Error(
                     message = e.message,
                     failedModelId = e.failedModelId,
@@ -1159,7 +1190,7 @@ class MoallemViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI chat failed", e)
-                _aiStreamState.value = AiStreamState.Error(e.localizedMessage ?: "حدث خطأ أثناء الاتصال بالخادم.")
+                _aiStreamState.value = AiStreamState.Error(e.localizedMessage ?: "حدث خطأ أثناء الاتصال بخادم Groq.")
             }
         }
     }
