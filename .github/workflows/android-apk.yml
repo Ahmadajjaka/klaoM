@@ -128,12 +128,17 @@ jobs:
           echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/release-signing.jks" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          mkdir -p dist-apk
           {
             echo "### Stable Release Keystore Fingerprints"
+            echo
+            echo "**Certificate alias:** upload"
+            echo
+            echo '~~~text'
+            keytool -list -v -keystore release-signing.jks -alias upload -storepass "$STORE_PASSWORD" -keypass "$STORE_PASSWORD" 2>&1 | grep -E 'SHA1:|SHA256:'
             echo '~~~'
-            keytool -list -v -keystore release-signing.jks -alias upload -storepass "$STORE_PASSWORD" -keypass "$STORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
-            echo '~~~'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee signing-fingerprints.txt >> "$GITHUB_STEP_SUMMARY"
+          cp signing-fingerprints.txt dist-apk/MoallemPro-Signing-Fingerprints.txt
           echo "enabled=true" >> "$GITHUB_OUTPUT"
 
       - name: Build Signed Release APK
@@ -148,6 +153,14 @@ jobs:
         with:
           name: MoallemPro-Release-APK
           path: dist-apk/MoallemPro-Release.apk
+          retention-days: 90
+
+      - name: Upload Signing Fingerprints
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoallemPro-Signing-Fingerprints
+          path: dist-apk/MoallemPro-Signing-Fingerprints.txt
           retention-days: 90
 
       - name: Publish GitHub Release on Tag
