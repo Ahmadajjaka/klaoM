@@ -83,6 +83,14 @@
           }
         },
         {
+          "client_id": "467786738071-eso3cbacicv4agntiqj3lm5f66ahhpps.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.moallempro.k7v4qx",
+            "certificate_hash": "e130abbd3781066d1e03ee27b40ad049e604bff3"
+          }
+        },
+        {
           "client_id": "467786738071-tqq4c7v54iiiuqr1n4cbma7uo7j964vv.apps.googleusercontent.com",
           "client_type": 3
         }
