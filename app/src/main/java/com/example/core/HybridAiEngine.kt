@@ -202,11 +202,11 @@ class HybridAiEngine(
 
         val tier = when {
             totalRamGb >= 8.0 && freeStorageGb >= 4.0 && abi.contains("arm64") ->
-                "متوافق مع النماذج المحلية + Firebase AI Logic (يعمل داخل الـ APK)"
+                "متوافق مع النماذج المحلية + Groq AI Gateway"
             totalRamGb >= 4.0 && freeStorageGb >= 2.0 ->
-                "متوافق مع القوالب المحلية + Firebase AI Logic المباشر"
+                "متوافق مع القوالب المحلية + Groq AI Gateway"
             else ->
-                "يُوصى بمحرك Firebase AI Logic المدمج في الـ APK + القوالب المحلية"
+                "يُوصى بمحرك Groq AI Gateway + القوالب المحلية"
         }
 
         return DeviceAiReadiness(
@@ -350,33 +350,39 @@ class HybridAiEngine(
             {"title":"...","instructions":"...","questions":[{"number":1,"type":"...","text":"...","options":["...","...","...","..."],"correctAnswer":"...","rubric":"...","points":5.0}]}
         """.trimIndent()
 
-        // 1. LOCAL-FIRST
-        val activeLocal = dao.getActiveLocalModel()
-        if (activeLocal != null && activeLocal.localFilePath.isNotBlank() && java.io.File(activeLocal.localFilePath).exists()) {
-            try {
+        // Use on-device inference only when the user explicitly selects offline-only mode.
+        if (offlineOnly || !allowCloudFallback) {
+            val activeLocal = dao.getActiveLocalModel()
+            if (activeLocal != null && activeLocal.localFilePath.isNotBlank() && java.io.File(activeLocal.localFilePath).exists()) {
                 val raw = localLlmRunner.generateOnce(activeLocal.localFilePath, prompt)
                 val extracted = extractJsonObject(raw)
-                if (extracted != null) {
-                    return parseExamJson(extracted, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Local LLM exam generation failed; checking MAMO Gateway: ${e.message}")
-                if (offlineOnly || !allowCloudFallback || !gatewayClient.isNetworkAvailable()) {
-                    throw e
-                }
+                    ?: throw IllegalStateException("لم يُرجع النموذج المحلي JSON صالحاً لإنشاء الامتحان.")
+                return parseExamJson(extracted, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
             }
-        }
-
-        // 2. FIREBASE AI LOGIC (Structured Schema.obj output directly inside APK)
-        if (offlineOnly || !allowCloudFallback) {
-            throw IllegalStateException(
-                "الوضع المحلي فقط مفعّل ولا يوجد نموذج محلي نشط. فعّل الذكاء السحابي أو ابنِ الامتحان من بنك الأسئلة."
-            )
+            throw IllegalStateException("الوضع المحلي فقط مفعّل ولا يوجد نموذج محلي نشط. فعّل الذكاء السحابي أو ابنِ الامتحان من بنك الأسئلة.")
         }
         if (!gatewayClient.isNetworkAvailable()) {
-            throw IllegalStateException("لا يوجد اتصال بالإنترنت لتوليد الامتحان عبر Firebase AI Logic.")
+            throw GatewayCallException(
+                message = "لا يوجد اتصال بالإنترنت للوصول إلى Groq لإنشاء الامتحان.",
+                failedModelId = gatewayModelId,
+                suggestedModelId = null,
+            )
         }
-        val jsonObj = firebaseAiClient.generateExamJson(prompt)
+        val (rawJson, actualModel) = gatewayClient.chat(
+            modelId = gatewayModelId,
+            messages = listOf(
+                "system" to "أنت مولّد امتحانات أكاديمية. أخرج JSON صالحاً فقط دون Markdown أو شرح خارجي.",
+                "user" to prompt,
+            ),
+            temperature = 0.2,
+            maxTokens = 6000,
+        )
+        val jsonObj = extractJsonObject(rawJson)
+            ?: throw GatewayCallException(
+                message = "لم يُرجع نموذج Groq ($actualModel) بنية JSON صالحة للامتحان. أعد المحاولة أو اختر نموذجاً آخر.",
+                failedModelId = actualModel.ifBlank { gatewayModelId },
+                suggestedModelId = null,
+            )
         return parseExamJson(jsonObj, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
     }
 
@@ -427,7 +433,19 @@ class HybridAiEngine(
             throw IllegalStateException("لا يوجد اتصال بالإنترنت لتحليل ورقة الإجابة.")
         }
 
-        val root = firebaseAiClient.gradePaperJson(paperBitmap, prompt)
+        val (rawJson, actualModel) = gatewayClient.ocrWithVision(
+            bitmap = paperBitmap,
+            promptText = "$prompt\n\nأخرج JSON صالحاً فقط دون Markdown.",
+            modelId = ocrModelId,
+            temperature = 0.1,
+            maxTokens = 6000,
+        )
+        val root = extractJsonObject(rawJson)
+            ?: throw GatewayCallException(
+                message = "لم يُرجع نموذج Groq Vision ($actualModel) نتيجة تصحيح بصيغة JSON صالحة.",
+                failedModelId = actualModel.ifBlank { ocrModelId },
+                suggestedModelId = null,
+            )
 
         val itemsArr = root.optJSONArray("items") ?: JSONArray()
         val items = (0 until itemsArr.length()).map { i ->
@@ -475,11 +493,18 @@ class HybridAiEngine(
         """.trimIndent()
 
         if (!gatewayClient.isNetworkAvailable()) {
-            throw IllegalStateException("لا يوجد اتصال بالإنترنت لاستخراج النصوص عبر Firebase AI Logic.")
+            throw GatewayCallException(
+                message = "لا يوجد اتصال بالإنترنت للوصول إلى Groq OCR.",
+                failedModelId = ocrModelId,
+                suggestedModelId = null,
+            )
         }
-        val (text, modelUsed) = firebaseAiClient.ocrBitmap(
+        val (text, modelUsed) = gatewayClient.ocrWithVision(
             bitmap = documentBitmap,
             promptText = ocrPrompt,
+            modelId = ocrModelId,
+            temperature = 0.0,
+            maxTokens = 6000,
         )
         return DocumentOcrResult(
             extractedText = text,
@@ -508,9 +533,12 @@ class HybridAiEngine(
                     2) وصف دقيق لتنسيق الورقة: لغة الأسئلة، نوع الأرقام (1 2 3 أم ١ ٢ ٣)، أسلوب الترقيم وتقسيم الأقسام.
                 """.trimIndent()
                 sampleBitmaps.take(2).forEachIndexed { idx, bmp ->
-                    val (ocrReply, _) = firebaseAiClient.ocrBitmap(
+                    val (ocrReply, _) = gatewayClient.ocrWithVision(
                         bitmap = bmp,
                         promptText = ocrPrompt,
+                        modelId = ocrModelId,
+                        temperature = 0.0,
+                        maxTokens = 5000,
                     )
                     if (ocrReply.isNotBlank()) {
                         appendLine("--- صفحة ${idx + 1} ---")
@@ -543,10 +571,19 @@ class HybridAiEngine(
 
         val analyzedJson = try {
             if (gatewayClient.isNetworkAvailable()) {
-                firebaseAiClient.learnTemplateJson(analysisPrompt, sampleBitmaps)
+                val (raw, _) = gatewayClient.chat(
+                    modelId = chatModelId,
+                    messages = listOf(
+                        "system" to "أنت محلل قوالب امتحانات. أخرج JSON صالحاً فقط دون Markdown.",
+                        "user" to "$analysisPrompt\n\nأخرج JSON فقط بالمفاتيح: suggestedName, category, questionLanguage, numeralStyle, headerStructure, footerStructure, blueprintPrompt, detectedQuestionTypesCsv.",
+                    ),
+                    temperature = 0.1,
+                    maxTokens = 3000,
+                )
+                extractJsonObject(raw)
             } else null
         } catch (e: Exception) {
-            Log.w(TAG, "AI blueprint structuring failed, falling back to local heuristic: ${e.message}")
+            Log.w(TAG, "Groq template analysis failed, falling back to local heuristic: ${e.message}")
             null
         }
 
@@ -583,7 +620,11 @@ class HybridAiEngine(
         chatModelId: String,
     ): PageExtractionResult {
         if (!gatewayClient.isNetworkAvailable()) {
-            throw IllegalStateException("لا يوجد اتصال بالإنترنت لفحص الصفحة $pageNumber عبر Firebase AI Logic.")
+            throw GatewayCallException(
+                message = "لا يوجد اتصال بالإنترنت للوصول إلى Groq لاستخراج أسئلة الصفحة $pageNumber.",
+                failedModelId = chatModelId,
+                suggestedModelId = null,
+            )
         }
         val pageContent = if (!cachedPageText.isNullOrBlank()) {
             cachedPageText
@@ -594,9 +635,12 @@ class HybridAiEngine(
                 1) استخرج جميع النصوص، الفقرات، التعاريف، القوانين، المعادلات، والأمثلة كما وردت دون تأليف.
                 2) إذا كانت الصفحة تحتوي على رسومات أو صور توضيحية أو منحنيات بيانية أو أشكال هندسية أو جداول، صف محتوى كل رسمة بدقة علمية ضمن قسم [وصف الرسومات والأشكال].
             """.trimIndent()
-            val (ocrText, _) = firebaseAiClient.ocrBitmap(
+            val (ocrText, _) = gatewayClient.ocrWithVision(
                 bitmap = bmp,
                 promptText = ocrPrompt,
+                modelId = ocrModelId,
+                temperature = 0.0,
+                maxTokens = 6000,
             )
             ocrText
         }
@@ -625,7 +669,21 @@ class HybridAiEngine(
             ${pageContent.take(6500)}
         """.trimIndent()
 
-        val root = firebaseAiClient.extractBookQuestionsJson(extractPrompt, pageBitmap)
+        val (rawQuestions, actualModel) = gatewayClient.chat(
+            modelId = chatModelId,
+            messages = listOf(
+                "system" to "أنت خبير استخراج أسئلة تعليمية. أخرج JSON صالحاً فقط دون Markdown أو نص خارجي.",
+                "user" to "$extractPrompt\n\nأخرج JSON فقط بالمفتاح questions، وكل سؤال يحوي focusIdea,type,text,options,correctAnswer,rubric,points,hasDiagramContext.",
+            ),
+            temperature = 0.2,
+            maxTokens = 6000,
+        )
+        val root = extractJsonObject(rawQuestions)
+            ?: throw GatewayCallException(
+                message = "لم يُرجع نموذج Groq ($actualModel) أسئلة بصيغة JSON صالحة للصفحة $pageNumber.",
+                failedModelId = actualModel.ifBlank { chatModelId },
+                suggestedModelId = null,
+            )
 
         val arr = root.optJSONArray("questions") ?: JSONArray()
         val parsed = (0 until arr.length()).mapNotNull { idx ->
@@ -754,7 +812,7 @@ class HybridAiEngine(
             5) الواجب المنزلي (5 دقائق):
                - تعيين تمارين متدرجة من الكتاب المعتمد.
 
-            عند توفر الإنترنت، سيتصل التطبيق مباشرة عبر Firebase AI Logic المدمج.
+            عند تفعيل الذكاء السحابي، تُنفّذ المهام عبر بوابة MAMO AI المتصلة بنماذج Groq.
         """.trimIndent()
     }
 }
