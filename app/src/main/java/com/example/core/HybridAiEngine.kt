@@ -259,15 +259,19 @@ class HybridAiEngine(
             }
         }
 
-        // 2. FIREBASE AI LOGIC (Standalone in APK — no AI Studio or API key needed)
+        // 2. CLOUD CHAT: Always honor the model selected in Groq Model Center.
+        // Do not route this chat path through Firebase AI Logic / Gemini.
         if (offlineOnly || !allowCloudFallback) {
             emit(buildHonestOfflineTemplate(taskCategory, userPrompt))
             return@flow
         }
 
         if (!gatewayClient.isNetworkAvailable()) {
-            emit(buildHonestOfflineTemplate(taskCategory, userPrompt))
-            return@flow
+            throw GatewayCallException(
+                message = "لا يوجد اتصال بالإنترنت للوصول إلى خادم Groq. تحقق من الشبكة ثم أعد المحاولة.",
+                failedModelId = gatewayModelId,
+                suggestedModelId = null,
+            )
         }
 
         val fullSystem = buildString {
@@ -275,14 +279,20 @@ class HybridAiEngine(
             if (systemContext.isNotBlank()) appendLine("سياق المدرس والمنهاج: $systemContext")
             append("نوع المهمة المطلوبة: $taskCategory")
         }
-
-        firebaseAiClient.streamChat(
-            systemContext = fullSystem,
-            history = history,
-            userPrompt = userPrompt,
-        ).collect { partial ->
-            emit(partial)
+        val messages = buildList {
+            add("system" to fullSystem)
+            history.takeLast(20).forEach { (role, content) ->
+                add((if (role == "model" || role == "assistant") "assistant" else "user") to content)
+            }
+            add("user" to userPrompt)
         }
+
+        val (reply, actualModel) = gatewayClient.chat(
+            modelId = gatewayModelId,
+            messages = messages,
+        )
+        Log.i(TAG, "MAMO AI chat completed via Groq model: $actualModel")
+        emit(reply)
     }
 
     override suspend fun generateExam(
