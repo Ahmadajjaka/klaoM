@@ -1597,6 +1597,11 @@ class MoallemViewModel(
         )
     }
 
+    fun saveModelAccessToken(model: LocalAiModelEntity, token: String) = viewModelScope.launch {
+        container.localModelManager.updateModelAuthToken(model.modelId, token)
+        showToast("تم حفظ رمز الوصول لهذا النموذج على الجهاز")
+    }
+
     fun pauseModelDownload(model: LocalAiModelEntity) = viewModelScope.launch {
         container.localModelManager.pauseDownload(model)
         showToast("تم إيقاف التحميل مؤقتاً — يمكنك الاستئناف من نفس النقطة لاحقاً")
