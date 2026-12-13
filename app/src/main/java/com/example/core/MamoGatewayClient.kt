@@ -139,6 +139,11 @@ object MamoGatewayProtocol {
         ),
     )
 
+    fun shouldForwardExplicitModel(modelId: String): Boolean {
+        val trimmed = modelId.trim()
+        return trimmed.isNotBlank() && !trimmed.startsWith("moallem-")
+    }
+
     fun buildTextChatPayload(
         modelId: String,
         messages: List<Pair<String, String>>,
@@ -156,8 +161,9 @@ object MamoGatewayProtocol {
             )
         }
         return JSONObject().apply {
-            if (modelId.isNotBlank() && !modelId.startsWith("moallem-")) {
-                put("model", modelId)
+            val trimmedModel = modelId.trim()
+            if (shouldForwardExplicitModel(trimmedModel)) {
+                put("model", trimmedModel)
             }
             put("taskMode", if (responseFormatJson) "structured_json" else "text")
             put("messages", arr)
@@ -196,8 +202,9 @@ object MamoGatewayProtocol {
             })
         }
         return JSONObject().apply {
-            if (modelId.isNotBlank() && !modelId.startsWith("moallem-")) {
-                put("model", modelId)
+            val trimmedModel = modelId.trim()
+            if (shouldForwardExplicitModel(trimmedModel)) {
+                put("model", trimmedModel)
             }
             put("taskMode", "vision_ocr")
             put("messages", messages)
@@ -259,6 +266,39 @@ object MamoGatewayProtocol {
 
     fun parseModelsCatalogJson(@Suppress("UNUSED_PARAMETER") rawJson: String): List<GatewayModelInfo> =
         INTERNAL_CAPABILITY_PROFILES
+
+    /**
+     * Admin-only parser for live `/models` endpoint responses (OpenAI `{data:[{id}]}` or Worker `{models:[...]}` / JSON array).
+     * Implemented with pure Kotlin regex/scanning so it stays unit-testable on JVM without Android JSON stubs.
+     */
+    fun parseAdminModelsListJson(rawJson: String): List<String> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isBlank()) return emptyList()
+        val found = LinkedHashSet<String>()
+
+        // 1. Match {"id": "..."} objects (OpenAI / Groq /v1/models shape)
+        val idRegex = Regex(""""id"\s*:\s*"([^"]+)"""")
+        idRegex.findAll(trimmed).forEach { match ->
+            val id = match.groupValues[1].trim()
+            if (id.isNotBlank() && !id.startsWith("http")) {
+                found.add(id)
+            }
+        }
+
+        // 2. Match {"models": ["a", "b"]} or top-level string arrays
+        val modelsArrayRegex = Regex(""""models"\s*:\s*\[([^\]]*)\]""")
+        val arrayContent = modelsArrayRegex.find(trimmed)?.groupValues?.get(1)
+            ?: if (trimmed.startsWith("[") && found.isEmpty()) trimmed.removePrefix("[").removeSuffix("]") else ""
+        if (arrayContent.isNotBlank()) {
+            Regex(""""([^"]+)"""").findAll(arrayContent).forEach { m ->
+                val token = m.groupValues[1].trim()
+                if (token.isNotBlank() && !token.contains(" ") && token.length <= 160) {
+                    found.add(token)
+                }
+            }
+        }
+        return found.toList()
+    }
 
     fun sanitizeServerError(raw: String): String {
         val lower = raw.lowercase()
@@ -383,6 +423,42 @@ class MamoGatewayClient(private val context: Context) {
             messageAr = health.messageAr,
             messageEn = health.messageEn,
         )
+    }
+
+    suspend fun fetchAdminModelIds(): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (!isNetworkAvailable()) {
+            return@withContext Result.failure(IllegalStateException("لا يوجد اتصال بالإنترنت حالياً"))
+        }
+        val candidates = listOf(
+            MamoGatewayProtocol.modelsEndpoint(baseUrl),
+            "${MamoGatewayProtocol.normalizeBaseUrl(baseUrl)}/v1/models",
+        ).distinct()
+
+        var lastError = "تعذر جلب قائمة النماذج من الخادم"
+        for (url in candidates) {
+            val req = Request.Builder()
+                .url(url)
+                .header("X-App-Client", "MoallemPro-Android-Admin")
+                .get()
+                .build()
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val parsed = MamoGatewayProtocol.parseAdminModelsListJson(body)
+                        if (parsed.isNotEmpty()) {
+                            return@withContext Result.success(parsed)
+                        }
+                        lastError = "لم يُعد الخادم أسماء نماذج في نقطة /models"
+                    } else {
+                        lastError = "أعاد الخادم رمز HTTP ${resp.code} من /models"
+                    }
+                }
+            } catch (e: Exception) {
+                lastError = e.localizedMessage ?: lastError
+            }
+        }
+        Result.failure(IllegalStateException(lastError))
     }
 
     suspend fun chat(

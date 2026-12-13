@@ -170,6 +170,32 @@ class MoallemUnitTest {
         val sanitized = com.example.core.MamoGatewayProtocol.sanitizeServerError("Invalid Groq gsk_12345 api_key")
         assertFalse(sanitized.contains("groq", ignoreCase = true))
         assertFalse(sanitized.contains("gsk_", ignoreCase = true))
+
+        assertFalse(com.example.core.MamoGatewayProtocol.shouldForwardExplicitModel(""))
+        assertFalse(com.example.core.MamoGatewayProtocol.shouldForwardExplicitModel("moallem-smart-text"))
+        assertTrue(com.example.core.MamoGatewayProtocol.shouldForwardExplicitModel("llama-3.3-70b-versatile"))
+        assertTrue(com.example.core.MamoGatewayProtocol.shouldForwardExplicitModel("meta-llama/llama-4-scout-17b-16e-instruct"))
+
+        val parsedOpenAi = com.example.core.MamoGatewayProtocol.parseAdminModelsListJson(
+            """{"object":"list","data":[{"id":"llama-3.3-70b-versatile"},{"id":"openai/gpt-oss-120b"}]}"""
+        )
+        assertEquals(listOf("llama-3.3-70b-versatile", "openai/gpt-oss-120b"), parsedOpenAi)
+
+        val parsedWorker = com.example.core.MamoGatewayProtocol.parseAdminModelsListJson(
+            """{"models":["qwen/qwen3-32b","meta-llama/llama-4-scout-17b-16e-instruct"]}"""
+        )
+        assertEquals(listOf("qwen/qwen3-32b", "meta-llama/llama-4-scout-17b-16e-instruct"), parsedWorker)
+
+        val defaultCfg = com.example.data.AiSettingsConfig()
+        assertEquals("moallem-smart-text", defaultCfg.effectiveChatModelId())
+        assertEquals("moallem-smart-vision", defaultCfg.effectiveOcrModelId())
+
+        val adminModelCfg = defaultCfg.copy(
+            chatModelId = "  llama-3.3-70b-versatile  ",
+            ocrModelId = "meta-llama/llama-4-maverick-17b-128e-instruct",
+        )
+        assertEquals("llama-3.3-70b-versatile", adminModelCfg.effectiveChatModelId())
+        assertEquals("meta-llama/llama-4-maverick-17b-128e-instruct", adminModelCfg.effectiveOcrModelId())
     }
 
     @Test

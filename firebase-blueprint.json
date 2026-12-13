@@ -21,6 +21,8 @@
         "paymentInstructions": { "type": "string", "description": "Instructions shown to teachers requesting Pro upgrade." },
         "supportContact": { "type": "string", "description": "WhatsApp support number or handle for Pro activation." },
         "aiServerUrl": { "type": "string", "description": "Cloudflare Worker base URL for cloud AI requests (default https://bav.ghifaramamo.workers.dev)." },
+        "chatModelId": { "type": "string", "description": "Admin-selected cloud chat/reasoning model ID sent in the AI gateway payload (blank uses server default)." },
+        "ocrModelId": { "type": "string", "description": "Admin-selected cloud vision/OCR model ID sent in the AI gateway payload (blank uses server default)." },
         "freeUsageLimit": { "type": "integer", "description": "Total AI usage count allowed for FREE users." },
         "proUsageLimit": { "type": "integer", "description": "Total AI usage count allowed for PRO users." },
         "updatedByEmail": { "type": "string", "description": "Admin email that last modified settings." },

@@ -94,8 +94,10 @@ class PreferencesRepository(private val context: Context) {
             defaultExamDurationMin = p[Keys.DEFAULT_EXAM_DURATION] ?: 60,
             allowCloudAiFallback = p[Keys.ALLOW_CLOUD_AI_FALLBACK] ?: true,
             preferredAiMode = p[Keys.PREFERRED_AI_MODE] ?: "LOCAL_FIRST",
-            selectedCloudProfileId = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
-            selectedOcrProfileId = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
+            selectedCloudProfileId = p[Keys.SELECTED_CLOUD_PROFILE_ID]?.trim()?.ifBlank { null }
+                ?: MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
+            selectedOcrProfileId = p[Keys.SELECTED_OCR_PROFILE_ID]?.trim()?.ifBlank { null }
+                ?: MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
             cachedGatewayModelsJson = "",
             gatewayBaseUrl = migratedUrl,
             defaultQuestionLanguage = p[Keys.DEFAULT_QUESTION_LANGUAGE] ?: "AR",
@@ -120,6 +122,10 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setAllowCloudAiFallback(allowed: Boolean) = context.moallemDataStore.edit { it[Keys.ALLOW_CLOUD_AI_FALLBACK] = allowed }
     suspend fun setGatewayBaseUrl(url: String) = context.moallemDataStore.edit {
         it[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.normalizeBaseUrl(url)
+    }
+    suspend fun setSelectedCloudModels(chatModelId: String, ocrModelId: String) = context.moallemDataStore.edit {
+        it[Keys.SELECTED_CLOUD_PROFILE_ID] = chatModelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+        it[Keys.SELECTED_OCR_PROFILE_ID] = ocrModelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
     }
     suspend fun recordImageCompressionSavings(savedBytes: Long) = context.moallemDataStore.edit {
         it[Keys.SAVED_IMAGE_BYTES_TOTAL] = (it[Keys.SAVED_IMAGE_BYTES_TOTAL] ?: 0L) + savedBytes.coerceAtLeast(0L)

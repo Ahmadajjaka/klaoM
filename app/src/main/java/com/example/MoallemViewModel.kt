@@ -289,6 +289,21 @@ class MoallemViewModel(
     private val _testingModelId = MutableStateFlow<String?>(null)
     val testingModelId: StateFlow<String?> = _testingModelId.asStateFlow()
 
+    private val _adminAvailableModels = MutableStateFlow<List<String>>(emptyList())
+    val adminAvailableModels: StateFlow<List<String>> = _adminAvailableModels.asStateFlow()
+
+    private val _isFetchingAdminModels = MutableStateFlow(false)
+    val isFetchingAdminModels: StateFlow<Boolean> = _isFetchingAdminModels.asStateFlow()
+
+    private val _adminModelsFetchMsg = MutableStateFlow<String?>(null)
+    val adminModelsFetchMsg: StateFlow<String?> = _adminModelsFetchMsg.asStateFlow()
+
+    private val _adminModelTestResult = MutableStateFlow<ModelTestResult?>(null)
+    val adminModelTestResult: StateFlow<ModelTestResult?> = _adminModelTestResult.asStateFlow()
+
+    private val _isTestingAdminModel = MutableStateFlow(false)
+    val isTestingAdminModel: StateFlow<Boolean> = _isTestingAdminModel.asStateFlow()
+
     private val _documentOcrState = MutableStateFlow<DocumentOcrState>(DocumentOcrState.Idle)
     val documentOcrState: StateFlow<DocumentOcrState> = _documentOcrState.asStateFlow()
 
@@ -360,6 +375,14 @@ class MoallemViewModel(
                     prefsRepo.setGatewayBaseUrl(serverUrl)
                 }
         }
+        viewModelScope.launch {
+            aiConfig
+                .map { it.effectiveChatModelId() to it.effectiveOcrModelId() }
+                .distinctUntilChanged()
+                .collect { (chatModel, ocrModel) ->
+                    prefsRepo.setSelectedCloudModels(chatModel, ocrModel)
+                }
+        }
     }
 
     fun openAdminFingerprintsDialog() {
@@ -414,13 +437,56 @@ class MoallemViewModel(
         _isAdminSaving.value = false
         res.fold(
             onSuccess = {
-                _adminLastSuccessMsg.value = "تم حفظ الميزات والأسعار والحصص ورقم التواصل فوراً ✓"
-                showToast("تم حفظ إعدادات الذكاء والأسعار والحصص على السحابة")
+                prefsRepo.setSelectedCloudModels(config.effectiveChatModelId(), config.effectiveOcrModelId())
+                _adminLastSuccessMsg.value = "تم حفظ الميزات والنماذج والأسعار والحصص فوراً ✓"
+                showToast("تم حفظ إعدادات الذكاء والنماذج والأسعار على السحابة")
             },
             onFailure = { e ->
                 showToast("فشل حفظ الإعدادات: ${e.localizedMessage ?: "تحقق من الصلاحيات"}")
             },
         )
+    }
+
+    fun fetchAdminServerModels(serverUrlOverride: String? = null) = viewModelScope.launch {
+        if (!adminRepo.isUserAdmin(Firebase.auth.currentUser)) return@launch
+        _isFetchingAdminModels.value = true
+        _adminModelsFetchMsg.value = null
+        val previousUrl = container.mamoGateway.getBaseUrl()
+        val targetUrl = serverUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?.let { MamoGatewayProtocol.normalizeBaseUrl(it) }
+            ?: aiConfig.value.effectiveAiServerUrl()
+        container.mamoGateway.setBaseUrl(targetUrl)
+        val res = container.mamoGateway.fetchAdminModelIds()
+        container.mamoGateway.setBaseUrl(previousUrl)
+        _isFetchingAdminModels.value = false
+        res.fold(
+            onSuccess = { models ->
+                _adminAvailableModels.value = models
+                _adminModelsFetchMsg.value = "تم جلب ${models.size} نموذجاً متاحاً من الخادم بنجاح ✓"
+            },
+            onFailure = { e ->
+                _adminModelsFetchMsg.value = e.message ?: "تعذر جلب قائمة النماذج من /models (يمكنك الاختيار من القائمة أو كتابة أي معرّف نموذج يدوياً)"
+            },
+        )
+    }
+
+    fun testAdminSelectedModel(modelId: String, serverUrlOverride: String? = null) = viewModelScope.launch {
+        if (!adminRepo.isUserAdmin(Firebase.auth.currentUser)) return@launch
+        _isTestingAdminModel.value = true
+        _adminModelTestResult.value = null
+        val previousUrl = container.mamoGateway.getBaseUrl()
+        val targetUrl = serverUrlOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?.let { MamoGatewayProtocol.normalizeBaseUrl(it) }
+            ?: aiConfig.value.effectiveAiServerUrl()
+        container.mamoGateway.setBaseUrl(targetUrl)
+        val effectiveModel = modelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+        val res = container.mamoGateway.testModel(
+            modelId = effectiveModel,
+            testPrompt = "مرحباً، أجب بجملة عربية واحدة قصيرة لتأكيد جاهزية هذا النموذج.",
+        )
+        container.mamoGateway.setBaseUrl(previousUrl)
+        _isTestingAdminModel.value = false
+        _adminModelTestResult.value = res
     }
 
     fun adminUpdateUser(
@@ -568,10 +634,23 @@ class MoallemViewModel(
         _modelsSyncMessage.value = if (preferences.value.isArabic) health.messageAr else health.messageEn
     }
 
+    private fun activeCloudChatModelId(): String =
+        aiConfig.value.chatModelId.trim().ifBlank { preferences.value.selectedCloudProfileId }
+            .ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+
+    private fun activeCloudOcrModelId(): String =
+        aiConfig.value.ocrModelId.trim().ifBlank { preferences.value.selectedOcrProfileId }
+            .ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
+
     fun testGatewayModel(
         modelId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
         customPrompt: String = "مرحباً، أجب بجملة تعليمية قصيرة لتأكيد عملك.",
     ) = viewModelScope.launch {
+        val resolvedModelId = if (modelId == MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID) {
+            activeCloudChatModelId()
+        } else {
+            modelId
+        }
         if (!ensureAiActionAllowed(AiFeatureKind.CHAT, willUseCloud = true) { msg ->
                 _modelTestResults.value = _modelTestResults.value + (
                     modelId to ModelTestResult(
@@ -586,7 +665,7 @@ class MoallemViewModel(
             }
         ) return@launch
         _testingModelId.value = modelId
-        val result = container.mamoGateway.testModel(modelId, customPrompt)
+        val result = container.mamoGateway.testModel(resolvedModelId, customPrompt)
         _modelTestResults.value = _modelTestResults.value + (modelId to result)
         _testingModelId.value = null
         if (result.success) {
@@ -607,7 +686,7 @@ class MoallemViewModel(
             }
         ) return@launch
         try {
-            val ocrProfileId = preferences.value.selectedOcrProfileId
+            val ocrProfileId = activeCloudOcrModelId()
             val res = ai.scanDocumentOcr(bitmap, scanModeLabel, ocrProfileId)
             _documentOcrState.value = DocumentOcrState.Success(res)
             repo.logAudit("SMART_OCR_SCAN", "مسح $scanModeLabel (${res.latencyMs} ms)")
@@ -670,8 +749,8 @@ class MoallemViewModel(
                 sampleText = sample.extractedText,
                 sampleBitmaps = sample.previewBitmaps,
                 fileName = sample.fileName,
-                ocrModelId = preferences.value.selectedOcrProfileId,
-                chatModelId = preferences.value.selectedCloudProfileId,
+                ocrModelId = activeCloudOcrModelId(),
+                chatModelId = activeCloudChatModelId(),
             )
             _templateLearnState.value = TemplateLearnState.Ready(blueprint)
             showToast("تم تحليل أسلوب النموذج الجاهز — يمكنك تعديله وحفظه في مكتبة القوالب")
@@ -694,8 +773,8 @@ class MoallemViewModel(
                 sampleText = null,
                 sampleBitmaps = listOf(bitmap),
                 fileName = label,
-                ocrModelId = preferences.value.selectedOcrProfileId,
-                chatModelId = preferences.value.selectedCloudProfileId,
+                ocrModelId = activeCloudOcrModelId(),
+                chatModelId = activeCloudChatModelId(),
             )
             _templateLearnState.value = TemplateLearnState.Ready(blueprint)
             showToast("تم تحليل صورة النموذج الجاهز بنجاح")
@@ -722,8 +801,8 @@ class MoallemViewModel(
                 sampleText = pastedText,
                 sampleBitmaps = emptyList(),
                 fileName = title,
-                ocrModelId = preferences.value.selectedOcrProfileId,
-                chatModelId = preferences.value.selectedCloudProfileId,
+                ocrModelId = activeCloudOcrModelId(),
+                chatModelId = activeCloudChatModelId(),
             )
             _templateLearnState.value = TemplateLearnState.Ready(blueprint)
             showToast("تم استخلاص بصمة الأسلوب والهيكل من النص")
@@ -803,8 +882,8 @@ class MoallemViewModel(
             showToast("نطاق الصفحات المحدد غير صالح (إجمالي الصفحات: ${session.totalPages})")
             return@launch
         }
-        val ocrModel = preferences.value.selectedOcrProfileId
-        val chatModel = preferences.value.selectedCloudProfileId
+        val ocrModel = activeCloudOcrModelId()
+        val chatModel = activeCloudChatModelId()
 
         val accumulatedTexts = _bookExtractionState.value.pageExtractedTexts.toMutableMap()
         val keptOtherPages = _bookExtractionState.value.questions
@@ -880,8 +959,8 @@ class MoallemViewModel(
         questionsPerPage: Int,
     ) = viewModelScope.launch {
         val session = _bookExtractionState.value.session ?: return@launch
-        val ocrModel = preferences.value.selectedOcrProfileId
-        val chatModel = preferences.value.selectedCloudProfileId
+        val ocrModel = activeCloudOcrModelId()
+        val chatModel = activeCloudChatModelId()
         _bookExtractionState.value = _bookExtractionState.value.copy(
             progress = BookExtractionProgress.Extracting(1, 1, pageNumber),
         )
@@ -1279,7 +1358,7 @@ class MoallemViewModel(
                     if (subjectHint.isNotBlank()) append(" المادة: $subjectHint.")
                 }
 
-                val cloudProfileId = prefs.selectedCloudProfileId
+                val cloudProfileId = activeCloudChatModelId()
                 var finalOutput = ""
                 if (useCloudServer) {
                     val systemPrompt = """
@@ -1380,7 +1459,7 @@ class MoallemViewModel(
                     }
                 ) return@launch
 
-                val gatewayModelId = preferences.value.selectedCloudProfileId
+                val gatewayModelId = activeCloudChatModelId()
                 val result = ai.generateExam(
                     country = country,
                     curriculum = curriculum,
@@ -1572,8 +1651,8 @@ class MoallemViewModel(
                 bitmaps = bitmaps,
                 examTitle = examTitle,
                 maxScore = maxScore,
-                ocrModelId = preferences.value.selectedOcrProfileId,
-                chatModelId = preferences.value.selectedCloudProfileId,
+                ocrModelId = activeCloudOcrModelId(),
+                chatModelId = activeCloudChatModelId(),
             )
             _answerKeyExtractState.value = AnswerKeyExtractState.Ready(items)
             showToast("تم استخراج وهيكلة ${items.size} سؤالاً مع الحل النموذجي المرجعي")
@@ -1609,8 +1688,8 @@ class MoallemViewModel(
                     answerKey = answerKey,
                     maxScore = maxScore,
                     allowAlternativePhrasing = allowAlternativePhrasing,
-                    ocrModelId = preferences.value.selectedOcrProfileId,
-                    chatModelId = preferences.value.selectedCloudProfileId,
+                    ocrModelId = activeCloudOcrModelId(),
+                    chatModelId = activeCloudChatModelId(),
                 )
                 val breakdownArr = JSONArray()
                 res.items.forEach { item ->

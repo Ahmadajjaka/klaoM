@@ -36,6 +36,8 @@ function validAiSettings(now = new Date(Date.now() - 1000)) {
     paymentInstructions: "تواصل مع الإدارة لتفعيل باقة البرو.",
     supportContact: "0938076209",
     aiServerUrl: "https://bav.ghifaramamo.workers.dev",
+    chatModelId: "llama-3.3-70b-versatile",
+    ocrModelId: "meta-llama/llama-4-scout-17b-16e-instruct",
     freeUsageLimit: 10,
     proUsageLimit: 500,
     updatedByEmail: ADMIN_EMAIL,
@@ -114,8 +116,28 @@ test("Verified admin can write app_config/ai_settings including https aiServerUr
   );
 
   await assertSucceeds(verifiedAdminDb.collection("app_config").doc("ai_settings").set(validAiSettings()));
+  await assertSucceeds(
+    verifiedAdminDb.collection("app_config").doc("ai_settings").update({
+      chatModelId: "openai/gpt-oss-120b",
+      ocrModelId: "",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    verifiedAdminDb.collection("app_config").doc("ai_settings").update({
+      chatModelId: "m".repeat(161),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    verifiedAdminDb.collection("app_config").doc("ai_settings").update({
+      ocrModelId: 123,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
   await assertSucceeds(teacherDb.collection("app_config").doc("ai_settings").get());
   await assertFails(teacherDb.collection("app_config").doc("ai_settings").update({ freeUsageLimit: 9999 }));
+  await assertFails(teacherDb.collection("app_config").doc("ai_settings").update({ chatModelId: "llama-3.1-8b-instant" }));
   await assertFails(teacherDb.collection("app_config").doc("ai_settings").update({ aiServerUrl: "https://evil.example.com" }));
   await assertFails(teacherDb.collection("app_config").get());
 });

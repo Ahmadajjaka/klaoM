@@ -54,6 +54,7 @@ service cloud.firestore {
                'ocrGradingRequiresPro', 'templateCloneRequiresPro',
                'subscriptionPrice', 'currencyCode', 'billingPeriodLabel',
                'paymentInstructions', 'supportContact', 'aiServerUrl',
+               'chatModelId', 'ocrModelId',
                'freeUsageLimit', 'proUsageLimit', 'updatedByEmail', 'updatedAt'
              ]) &&
              data.chatEnabled is bool &&
@@ -78,6 +79,8 @@ service cloud.firestore {
                data.aiServerUrl.size() <= 300 &&
                data.aiServerUrl.matches('^https://.*')
              )) &&
+             (!('chatModelId' in data) || (data.chatModelId is string && data.chatModelId.size() <= 160)) &&
+             (!('ocrModelId' in data) || (data.ocrModelId is string && data.ocrModelId.size() <= 160)) &&
              data.freeUsageLimit is int && data.freeUsageLimit >= 0 && data.freeUsageLimit <= 100000 &&
              data.proUsageLimit is int && data.proUsageLimit >= 0 && data.proUsageLimit <= 1000000 &&
              data.updatedByEmail is string && data.updatedByEmail.size() <= 160 &&

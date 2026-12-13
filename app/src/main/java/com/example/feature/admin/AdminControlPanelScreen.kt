@@ -23,6 +23,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MoallemViewModel
+import com.example.core.MamoGatewayProtocol
+import com.example.core.ModelTestResult
 import com.example.data.ADMIN_EMAIL
 import com.example.data.AiSettingsConfig
 import com.example.data.DEFAULT_CLOUD_SERVER_URL
@@ -152,28 +154,41 @@ fun AdminControlPanelScreen(
         }
 
         val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+        val fetchedModels by viewModel.adminAvailableModels.collectAsStateWithLifecycle()
+        val isFetchingModels by viewModel.isFetchingAdminModels.collectAsStateWithLifecycle()
+        val modelsFetchMsg by viewModel.adminModelsFetchMsg.collectAsStateWithLifecycle()
+        val adminModelTestResult by viewModel.adminModelTestResult.collectAsStateWithLifecycle()
+        val isTestingAdminModel by viewModel.isTestingAdminModel.collectAsStateWithLifecycle()
+
+        val pendingCount = allUsers.count { it.upgradeStatus == "PENDING" }
+        val tabs = listOf(
+            tr("الميزات", "Features"),
+            tr("النماذج والخادم", "Models & Server"),
+            tr("الأسعار والحصص", "Pricing & Quotas"),
+            if (pendingCount > 0) tr("الطلبات ($pendingCount)", "Users ($pendingCount)")
+            else tr("المستخدمون", "Users"),
+            tr("البصمات", "SHA"),
+        )
+        ScrollableTabRow(
+            selectedTabIndex = selectedTab,
+            edgePadding = 12.dp,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            val pendingCount = allUsers.count { it.upgradeStatus == "PENDING" }
-            val tabs = listOf(
-                tr("الميزات", "Features"),
-                tr("الأسعار", "Pricing"),
-                if (pendingCount > 0) tr("الطلبات ($pendingCount)", "Users ($pendingCount)")
-                else tr("المستخدمون", "Users"),
-                tr("البصمات", "SHA"),
-            )
             tabs.forEachIndexed { idx, label ->
-                SegmentedButton(
+                Tab(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
-                    shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
+                    text = {
+                        Text(
+                            text = label,
+                            maxLines = 1,
+                            fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    },
                     modifier = Modifier.testTag("admin_tab_$idx"),
-                ) {
-                    Text(label, maxLines = 1)
-                }
+                )
             }
         }
 
@@ -183,13 +198,26 @@ fun AdminControlPanelScreen(
                 isSaving = isAdminSaving,
                 onSave = { viewModel.saveAdminAiSettings(it) },
             )
-            1 -> AdminPricingAndQuotasTab(
+            1 -> AdminModelsAndServerTab(
+                config = aiConfig,
+                isSaving = isAdminSaving,
+                fetchedModels = fetchedModels,
+                isFetchingModels = isFetchingModels,
+                modelsFetchMsg = modelsFetchMsg,
+                testResult = adminModelTestResult,
+                isTestingModel = isTestingAdminModel,
+                onFetchModels = { serverUrl -> viewModel.fetchAdminServerModels(serverUrl) },
+                onTestModel = { modelId, serverUrl -> viewModel.testAdminSelectedModel(modelId, serverUrl) },
+                onSave = { viewModel.saveAdminAiSettings(it) },
+                onFeedback = { viewModel.showToast(it) },
+            )
+            2 -> AdminPricingAndQuotasTab(
                 config = aiConfig,
                 isSaving = isAdminSaving,
                 onSave = { viewModel.saveAdminAiSettings(it) },
                 onFeedback = { viewModel.showToast(it) },
             )
-            2 -> AdminUsersManagementTab(
+            3 -> AdminUsersManagementTab(
                 users = allUsers,
                 config = aiConfig,
                 isSaving = isAdminSaving,
@@ -221,6 +249,383 @@ fun AdminControlPanelScreen(
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
+        }
+    }
+}
+
+private data class AdminGroqPreset(
+    val id: String,
+    val labelAr: String,
+    val labelEn: String,
+)
+
+private val ADMIN_GROQ_CHAT_PRESETS = listOf(
+    AdminGroqPreset("", "تلقائي (افتراضي الخادم)", "Auto (Server Default)"),
+    AdminGroqPreset("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", "Llama 3.3 70B Versatile"),
+    AdminGroqPreset("openai/gpt-oss-120b", "GPT-OSS 120B", "GPT-OSS 120B"),
+    AdminGroqPreset("openai/gpt-oss-20b", "GPT-OSS 20B", "GPT-OSS 20B"),
+    AdminGroqPreset("qwen/qwen3-32b", "Qwen 3 32B", "Qwen 3 32B"),
+    AdminGroqPreset("llama-3.1-8b-instant", "Llama 3.1 8B Instant", "Llama 3.1 8B Instant"),
+    AdminGroqPreset("deepseek-r1-distill-llama-70b", "DeepSeek R1 Distill 70B", "DeepSeek R1 Distill 70B"),
+)
+
+private val ADMIN_GROQ_VISION_PRESETS = listOf(
+    AdminGroqPreset("", "تلقائي (افتراضي الخادم)", "Auto (Server Default)"),
+    AdminGroqPreset("meta-llama/llama-4-scout-17b-16e-instruct", "Llama 4 Scout 17B Vision", "Llama 4 Scout 17B Vision"),
+    AdminGroqPreset("meta-llama/llama-4-maverick-17b-128e-instruct", "Llama 4 Maverick 17B Vision", "Llama 4 Maverick 17B Vision"),
+)
+
+@Composable
+private fun AdminModelsAndServerTab(
+    config: AiSettingsConfig,
+    isSaving: Boolean,
+    fetchedModels: List<String>,
+    isFetchingModels: Boolean,
+    modelsFetchMsg: String?,
+    testResult: ModelTestResult?,
+    isTestingModel: Boolean,
+    onFetchModels: (String) -> Unit,
+    onTestModel: (String, String) -> Unit,
+    onSave: (AiSettingsConfig) -> Unit,
+    onFeedback: (String) -> Unit,
+) {
+    val ext = LocalMoallemColors.current
+    var aiServerUrlText by remember(config.aiServerUrl) { mutableStateOf(config.effectiveAiServerUrl()) }
+    var chatModelText by remember(config.chatModelId) { mutableStateOf(config.chatModelId) }
+    var ocrModelText by remember(config.ocrModelId) { mutableStateOf(config.ocrModelId) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionHeader(
+                title = tr(
+                    "إدارة نماذج Groq وخادم Cloudflare المركزي",
+                    "Groq Model Selection & Cloudflare Server",
+                ),
+            )
+        }
+
+        // Current active summary banner (visible to admin only)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, ext.cardBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = tr(
+                            "الإعدادات هنا تُحفظ على السحابة وتُطبَّق تلقائياً على جميع المستخدمين دون كشف أسماء النماذج أو المزود لهم.",
+                            "Changes sync via Firestore to all users transparently without exposing external provider/model names.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = tr(
+                            "النموذج النصي النشط: ${config.chatModelId.ifBlank { "تلقائي (افتراضي الخادم)" }}",
+                            "Active Chat Model: ${config.chatModelId.ifBlank { "Auto (Server Default)" }}",
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = tr(
+                            "نموذج الرؤية/OCR النشط: ${config.ocrModelId.ifBlank { "تلقائي (افتراضي الخادم)" }}",
+                            "Active Vision/OCR Model: ${config.ocrModelId.ifBlank { "Auto (Server Default)" }}",
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        // Chat / Reasoning Model Picker
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = tr("1) نموذج الدردشة وتوليد الامتحانات والتصحيح (Groq Text Model)", "1) Chat, Exam & Grading Model (Groq)"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedTextField(
+                        value = chatModelText,
+                        onValueChange = { chatModelText = it },
+                        label = { Text(tr("معرّف نموذج النص (أو اتركه فارغاً للافتراضي)", "Text Model ID (blank = server default)")) },
+                        placeholder = { Text("llama-3.3-70b-versatile") },
+                        trailingIcon = {
+                            if (chatModelText.isNotBlank()) {
+                                IconButton(onClick = { chatModelText = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = tr("افتراضي الخادم", "Reset to Auto"))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_chat_model_input"),
+                    )
+                    Text(
+                        text = tr("اختيار سريع من نماذج Groq النصية:", "Quick Groq Text Presets:"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ADMIN_GROQ_CHAT_PRESETS, key = { "chat_${it.id}" }) { preset ->
+                            FilterChip(
+                                selected = chatModelText.trim().equals(preset.id, ignoreCase = true),
+                                onClick = { chatModelText = preset.id },
+                                label = { Text(tr(preset.labelAr, preset.labelEn), maxLines = 1) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+
+                    if (fetchedModels.isNotEmpty()) {
+                        Text(
+                            text = tr("النماذج المجلوبة مباشرة من الخادم:", "Models fetched from server:"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(fetchedModels, key = { "fetched_chat_$it" }) { modelId ->
+                                FilterChip(
+                                    selected = chatModelText.trim().equals(modelId, ignoreCase = true),
+                                    onClick = { chatModelText = modelId },
+                                    label = { Text(modelId, maxLines = 1) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { onTestModel(chatModelText, aiServerUrlText) },
+                        enabled = !isTestingModel,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_test_chat_model_button"),
+                    ) {
+                        if (isTestingModel) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("جارٍ اختبار النموذج...", "Testing model..."))
+                        } else {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("اختبار هذا النموذج الآن", "Test Selected Model Now"))
+                        }
+                    }
+
+                    testResult?.let { res ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (res.success) ext.successContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = if (res.success) {
+                                        tr(
+                                            "نجح النموذج (${res.requestedModelId}) • ${res.latencyMs} ms",
+                                            "Model OK (${res.requestedModelId}) • ${res.latencyMs} ms",
+                                        )
+                                    } else {
+                                        tr(
+                                            "فشل النموذج (${res.requestedModelId})",
+                                            "Model Failed (${res.requestedModelId})",
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (res.success) ext.success else MaterialTheme.colorScheme.error,
+                                )
+                                Text(
+                                    text = if (res.success) res.responsePreview else (res.errorMessage ?: "خطأ غير معروف"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (res.success) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Vision / OCR Model Picker
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ext.cardBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = tr("2) نموذج الرؤية والماسح الضوئي (Groq Vision / OCR)", "2) Vision & OCR Model (Groq)"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedTextField(
+                        value = ocrModelText,
+                        onValueChange = { ocrModelText = it },
+                        label = { Text(tr("معرّف نموذج الرؤية والصور (أو فارغ للافتراضي)", "Vision Model ID (blank = server default)")) },
+                        placeholder = { Text("meta-llama/llama-4-scout-17b-16e-instruct") },
+                        trailingIcon = {
+                            if (ocrModelText.isNotBlank()) {
+                                IconButton(onClick = { ocrModelText = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = tr("افتراضي الخادم", "Reset to Auto"))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_ocr_model_input"),
+                    )
+                    Text(
+                        text = tr("اختيار سريع من نماذج Groq للرؤية:", "Quick Groq Vision Presets:"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ADMIN_GROQ_VISION_PRESETS, key = { "ocr_${it.id}" }) { preset ->
+                            FilterChip(
+                                selected = ocrModelText.trim().equals(preset.id, ignoreCase = true),
+                                onClick = { ocrModelText = preset.id },
+                                label = { Text(tr(preset.labelAr, preset.labelEn), maxLines = 1) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
+                    }
+                    if (fetchedModels.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(fetchedModels, key = { "fetched_ocr_$it" }) { modelId ->
+                                FilterChip(
+                                    selected = ocrModelText.trim().equals(modelId, ignoreCase = true),
+                                    onClick = { ocrModelText = modelId },
+                                    label = { Text(modelId, maxLines = 1) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cloudflare Server URL & Live Discovery
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ext.cardBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = tr("3) رابط خادم Cloudflare Worker وجلب النماذج", "3) Cloudflare Worker URL & Model Discovery"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedTextField(
+                        value = aiServerUrlText,
+                        onValueChange = { aiServerUrlText = it },
+                        label = { Text(tr("رابط خادم الذكاء السحابي", "Cloud AI Server URL")) },
+                        placeholder = { Text(DEFAULT_CLOUD_SERVER_URL) },
+                        supportingText = {
+                            Text(tr("الافتراضي: $DEFAULT_CLOUD_SERVER_URL", "Default: $DEFAULT_CLOUD_SERVER_URL"))
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_ai_server_url_input"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onFetchModels(aiServerUrlText) },
+                            enabled = !isFetchingModels,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_fetch_models_button"),
+                        ) {
+                            if (isFetchingModels) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("جارٍ الجلب...", "Fetching..."))
+                            } else {
+                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("جلب من /models", "Fetch /models"), maxLines = 1)
+                            }
+                        }
+                        TextButton(
+                            onClick = { aiServerUrlText = DEFAULT_CLOUD_SERVER_URL },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("admin_reset_server_url_button"),
+                        ) {
+                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("الافتراضي", "Default"), maxLines = 1)
+                        }
+                    }
+                    modelsFetchMsg?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Button(
+                onClick = {
+                    val normalizedUrl = MamoGatewayProtocol.normalizeBaseUrl(aiServerUrlText)
+                    if (!normalizedUrl.startsWith("https://", ignoreCase = true) || normalizedUrl.length < 8) {
+                        onFeedback("يجب أن يبدأ رابط خادم الذكاء بـ https://")
+                        return@Button
+                    }
+                    val updated = config.copy(
+                        aiServerUrl = normalizedUrl,
+                        chatModelId = chatModelText.trim().take(160),
+                        ocrModelId = ocrModelText.trim().take(160),
+                    )
+                    onSave(updated)
+                },
+                enabled = !isSaving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("admin_save_models_server_button"),
+            ) {
+                Icon(Icons.Filled.CloudUpload, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(tr("حفظ النماذج والخادم لجميع المستخدمين", "Save Models & Server for All Users"))
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -379,7 +784,6 @@ private fun AdminPricingAndQuotasTab(
     var contactText by remember(config.supportContact) {
         mutableStateOf(WhatsAppSupportHelper.formatDisplayPhone(config.supportContact))
     }
-    var aiServerUrlText by remember(config.aiServerUrl) { mutableStateOf(config.effectiveAiServerUrl()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -387,7 +791,7 @@ private fun AdminPricingAndQuotasTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionHeader(title = tr("خادم الذكاء السحابي والتسعير وواتساب", "Cloud AI Server, PRO Pricing & WhatsApp"))
+            SectionHeader(title = tr("التسعير والحصص وواتساب التفعيل", "PRO Pricing, Quotas & WhatsApp"))
         }
 
         item {
@@ -476,36 +880,6 @@ private fun AdminPricingAndQuotasTab(
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    HorizontalDivider()
-                    Text(
-                        text = tr("رابط خادم الذكاء السحابي (Cloudflare Worker)", "Cloud AI Server URL (Cloudflare Worker)"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    OutlinedTextField(
-                        value = aiServerUrlText,
-                        onValueChange = { aiServerUrlText = it },
-                        label = { Text(tr("رابط خادم الذكاء السحابي", "Cloud AI Server URL")) },
-                        placeholder = { Text(DEFAULT_CLOUD_SERVER_URL) },
-                        supportingText = {
-                            Text(tr("الافتراضي: $DEFAULT_CLOUD_SERVER_URL (لا تُحفظ مفاتيح API داخل التطبيق)", "Default: $DEFAULT_CLOUD_SERVER_URL"))
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("admin_ai_server_url_input"),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(
-                            onClick = { aiServerUrlText = DEFAULT_CLOUD_SERVER_URL },
-                            modifier = Modifier.testTag("admin_reset_server_url_button"),
-                        ) {
-                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr("استعادة الخادم الافتراضي", "Reset Default Server"))
-                        }
-                    }
                 }
             }
         }
@@ -513,11 +887,6 @@ private fun AdminPricingAndQuotasTab(
         item {
             Button(
                 onClick = {
-                    val trimmedUrl = aiServerUrlText.trim().trimEnd('/').ifBlank { DEFAULT_CLOUD_SERVER_URL }
-                    if (!trimmedUrl.startsWith("https://", ignoreCase = true) || trimmedUrl.length < 8) {
-                        onFeedback("يجب أن يبدأ رابط خادم الذكاء بـ https://")
-                        return@Button
-                    }
                     val updated = config.copy(
                         subscriptionPrice = priceText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: config.subscriptionPrice,
                         currencyCode = currencyText.trim().ifBlank { "USD" },
@@ -525,7 +894,6 @@ private fun AdminPricingAndQuotasTab(
                         freeUsageLimit = freeLimitText.toLongOrNull()?.coerceAtLeast(0L) ?: config.freeUsageLimit,
                         proUsageLimit = proLimitText.toLongOrNull()?.coerceAtLeast(0L) ?: config.proUsageLimit,
                         supportContact = contactText.trim().ifBlank { DEFAULT_WHATSAPP_NUMBER },
-                        aiServerUrl = trimmedUrl,
                         paymentInstructions = instructionsText.trim(),
                     )
                     onSave(updated)
@@ -538,7 +906,7 @@ private fun AdminPricingAndQuotasTab(
             ) {
                 Icon(Icons.Filled.CloudUpload, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(tr("حفظ الخادم والتسعير والحصص فوراً", "Save Server, Pricing & Quotas"))
+                Text(tr("حفظ التسعير والحصص ورقم التواصل فوراً", "Save Pricing, Quotas & WhatsApp"))
             }
             Spacer(Modifier.height(24.dp))
         }

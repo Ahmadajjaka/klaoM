@@ -117,6 +117,8 @@ data class AiSettingsConfig(
     val paymentInstructions: String = "أرسل طلب الترقية أو تواصل مباشرة عبر واتساب $DEFAULT_WHATSAPP_NUMBER وسيفعّل الأدمن باقة PRO لحسابك فوراً.",
     val supportContact: String = DEFAULT_WHATSAPP_NUMBER,
     val aiServerUrl: String = DEFAULT_CLOUD_SERVER_URL,
+    val chatModelId: String = "",
+    val ocrModelId: String = "",
     val freeUsageLimit: Long = 10L,
     val proUsageLimit: Long = 500L,
     val updatedByEmail: String = ADMIN_EMAIL,
@@ -127,6 +129,12 @@ data class AiSettingsConfig(
 
     fun effectiveAiServerUrl(): String =
         MamoGatewayProtocol.normalizeBaseUrl(aiServerUrl)
+
+    fun effectiveChatModelId(): String =
+        chatModelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+
+    fun effectiveOcrModelId(): String =
+        ocrModelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
 
     fun isFeatureEnabled(feature: AiFeatureKind): Boolean = when (feature) {
         AiFeatureKind.CHAT -> chatEnabled
@@ -262,6 +270,8 @@ class AdminConfigAndEntitlementRepository(
                             parsed.copy(
                                 supportContact = cleanContact,
                                 aiServerUrl = cleanServerUrl,
+                                chatModelId = parsed.chatModelId.trim().take(160),
+                                ocrModelId = parsed.ocrModelId.trim().take(160),
                             )
                         } else {
                             AiSettingsConfig()
@@ -451,6 +461,8 @@ class AdminConfigAndEntitlementRepository(
                 "paymentInstructions" to config.paymentInstructions.trim().take(1000),
                 "supportContact" to normalizedContact,
                 "aiServerUrl" to normalizedServerUrl,
+                "chatModelId" to config.chatModelId.trim().take(160),
+                "ocrModelId" to config.ocrModelId.trim().take(160),
                 "freeUsageLimit" to config.freeUsageLimit.coerceIn(0L, 100_000L),
                 "proUsageLimit" to config.proUsageLimit.coerceIn(0L, 1_000_000L),
                 "updatedByEmail" to (user.email ?: ADMIN_EMAIL).take(160),
