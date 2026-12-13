@@ -75,6 +75,8 @@ fun AiGradingScreen(
     val aiState by viewModel.gradingAiState.collectAsStateWithLifecycle()
     val extractKeyState by viewModel.answerKeyExtractState.collectAsStateWithLifecycle()
     val profile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val isAiBlocked by viewModel.isAiBlockedForCurrentUser.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val ext = LocalMoallemColors.current
     val coroutineScope = rememberCoroutineScope()
@@ -245,7 +247,7 @@ fun AiGradingScreen(
         topBar = {
             MoallemTopBar(
                 title = tr("التصحيح الذكي ومقارنة الحل الرسمي", "AI Comparison Grading"),
-                subtitle = tr("مقارنة ورقة الطالب مع الامتحان والحل النموذجي • Groq Vision + WebP", "Master Key Comparison • Groq Vision + WebP"),
+                subtitle = tr("مقارنة ورقة الطالب مع الامتحان والحل النموذجي • ذكاء سحابي + WebP", "Master Key Comparison • Smart AI + WebP"),
                 onBack = onBack,
             )
         },
@@ -488,6 +490,9 @@ fun AiGradingScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (isAiBlocked) {
+                AiBlockedBanner(supportContact = aiConfig.effectiveWhatsAppContact())
+            }
             // Editorial Photographic Grading Studio Banner
             Card(
                 modifier = Modifier
@@ -532,8 +537,8 @@ fun AiGradingScreen(
                         }
                         Text(
                             text = tr(
-                                "ارفع الامتحان وحلّه الرسمي (صورة / PDF / DOCX / امتحان محفوظ) ثم صوّر ورقة الطالب للمقارنة الدقيقة عبر Groq + ضغط WebP.",
-                                "Load your Master Exam + Official Solution, then scan a student paper for accurate Groq comparison + WebP storage.",
+                                "ارفع الامتحان وحلّه الرسمي (صورة / PDF / DOCX / امتحان محفوظ) ثم صوّر ورقة الطالب للمقارنة الدقيقة عبر الذكاء السحابي + ضغط WebP.",
+                                "Load your Master Exam + Official Solution, then scan a student paper for accurate AI comparison + WebP storage.",
                             ),
                             style = MaterialTheme.typography.labelSmall,
                             color = ComposeColor.White.copy(alpha = 0.88f),
@@ -681,7 +686,7 @@ fun AiGradingScreen(
                                 maxScore = (maxScoreText.toDoubleOrNull() ?: 20.0).coerceAtLeast(1.0),
                             )
                         },
-                        enabled = extractKeyState !is AnswerKeyExtractState.Extracting,
+                        enabled = !isAiBlocked && extractKeyState !is AnswerKeyExtractState.Extracting,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -698,7 +703,7 @@ fun AiGradingScreen(
                         } else {
                             Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(tr("استخراج وهيكلة الحل النموذجي بالذكاء (Groq)", "Structure Official Key with Groq"))
+                            Text(tr("استخراج وهيكلة الحل النموذجي بالذكاء", "Structure Official Key with AI"))
                         }
                     }
 
@@ -924,7 +929,7 @@ fun AiGradingScreen(
                         allowAlternativePhrasing = allowAlternative,
                     )
                 },
-                enabled = aiState !is GradingAiState.Analyzing,
+                enabled = !isAiBlocked && aiState !is GradingAiState.Analyzing,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)

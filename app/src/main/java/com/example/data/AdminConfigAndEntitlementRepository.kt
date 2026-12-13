@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.annotation.Keep
 import com.example.R
+import com.example.core.MamoGatewayProtocol
 import com.example.core.OperationType
 import com.example.core.authStateFlow
 import com.example.core.handleFirestoreError
@@ -35,6 +36,7 @@ import kotlinx.coroutines.tasks.await
 
 const val ADMIN_EMAIL = "bebbsjs587@gmail.com"
 const val DEFAULT_WHATSAPP_NUMBER = "0938076209"
+const val DEFAULT_CLOUD_SERVER_URL = MamoGatewayProtocol.BASE_URL
 private const val COLLECTION_APP_CONFIG = "app_config"
 private const val DOC_AI_SETTINGS = "ai_settings"
 private const val COLLECTION_USERS = "users"
@@ -114,6 +116,7 @@ data class AiSettingsConfig(
     val billingPeriodLabel: String = "شهري",
     val paymentInstructions: String = "أرسل طلب الترقية أو تواصل مباشرة عبر واتساب $DEFAULT_WHATSAPP_NUMBER وسيفعّل الأدمن باقة PRO لحسابك فوراً.",
     val supportContact: String = DEFAULT_WHATSAPP_NUMBER,
+    val aiServerUrl: String = DEFAULT_CLOUD_SERVER_URL,
     val freeUsageLimit: Long = 10L,
     val proUsageLimit: Long = 500L,
     val updatedByEmail: String = ADMIN_EMAIL,
@@ -121,6 +124,9 @@ data class AiSettingsConfig(
 ) {
     fun effectiveWhatsAppContact(): String =
         WhatsAppSupportHelper.formatDisplayPhone(supportContact)
+
+    fun effectiveAiServerUrl(): String =
+        MamoGatewayProtocol.normalizeBaseUrl(aiServerUrl)
 
     fun isFeatureEnabled(feature: AiFeatureKind): Boolean = when (feature) {
         AiFeatureKind.CHAT -> chatEnabled
@@ -149,6 +155,7 @@ data class UserEntitlementDoc(
     val usageCount: Long = 0L,
     val bonusCredits: Long = 0L,
     val aiBlocked: Boolean = false,
+    val accountBanned: Boolean = false,
     val upgradeStatus: String = "NONE", // NONE, PENDING, APPROVED, REJECTED
     val upgradeNote: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -173,6 +180,7 @@ sealed interface AiAccessDecision {
 
     data class FeatureDisabledByAdmin(val feature: AiFeatureKind) : AiAccessDecision
     data object BlockedByAdmin : AiAccessDecision
+    data object AccountBannedByAdmin : AiAccessDecision
     data class RequiresProUpgrade(val feature: AiFeatureKind) : AiAccessDecision
     data class QuotaExhausted(val used: Long, val limit: Long) : AiAccessDecision
 }
@@ -220,6 +228,9 @@ class AdminConfigAndEntitlementRepository(
             return AiAccessDecision.Allowed(remainingUses = 999_999L, isUnlimitedAdmin = true)
         }
         val doc = entitlement ?: UserEntitlementDoc(userId = auth.currentUser?.uid.orEmpty())
+        if (doc.accountBanned) {
+            return AiAccessDecision.AccountBannedByAdmin
+        }
         if (doc.aiBlocked) {
             return AiAccessDecision.BlockedByAdmin
         }
@@ -247,7 +258,11 @@ class AdminConfigAndEntitlementRepository(
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
                             ) ?: AiSettingsConfig()
                             val cleanContact = WhatsAppSupportHelper.formatDisplayPhone(parsed.supportContact)
-                            parsed.copy(supportContact = cleanContact)
+                            val cleanServerUrl = MamoGatewayProtocol.normalizeBaseUrl(parsed.aiServerUrl)
+                            parsed.copy(
+                                supportContact = cleanContact,
+                                aiServerUrl = cleanServerUrl,
+                            )
                         } else {
                             AiSettingsConfig()
                         }
@@ -313,6 +328,7 @@ class AdminConfigAndEntitlementRepository(
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
                         ).sortedWith(
                             compareByDescending<UserEntitlementDoc> { it.upgradeStatus == "PENDING" }
+                                .thenByDescending { it.accountBanned }
                                 .thenByDescending { it.aiBlocked }
                                 .thenByDescending { it.isPro() }
                                 .thenBy { it.email }
@@ -350,6 +366,7 @@ class AdminConfigAndEntitlementRepository(
                     "usageCount" to 0L,
                     "bonusCredits" to 0L,
                     "aiBlocked" to false,
+                    "accountBanned" to false,
                     "upgradeStatus" to "NONE",
                     "upgradeNote" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -375,6 +392,8 @@ class AdminConfigAndEntitlementRepository(
                 if (isUserAdmin(user)) {
                     if (snap.getString("tier") != "PRO") updates["tier"] = "PRO"
                     if (snap.getString("upgradeStatus") != "APPROVED") updates["upgradeStatus"] = "APPROVED"
+                    if (snap.getBoolean("aiBlocked") == true) updates["aiBlocked"] = false
+                    if (snap.getBoolean("accountBanned") == true) updates["accountBanned"] = false
                 }
                 if (updates.isNotEmpty()) {
                     updates["updatedAt"] = FieldValue.serverTimestamp()
@@ -406,6 +425,14 @@ class AdminConfigAndEntitlementRepository(
             val user = auth.currentUser ?: error("User not authenticated")
             require(isUserAdmin(user)) { "الحساب غير موثّق كأدمن ($ADMIN_EMAIL)" }
 
+            val normalizedServerUrl = MamoGatewayProtocol.normalizeBaseUrl(config.aiServerUrl).let { url ->
+                if (url.startsWith("https://", ignoreCase = true)) url
+                else "https://" + url.removePrefix("http://").removePrefix("https://")
+            }.take(300)
+            require(normalizedServerUrl.startsWith("https://") && normalizedServerUrl.length >= 8) {
+                "يجب أن يبدأ رابط خادم الذكاء بـ https://"
+            }
+
             val normalizedContact = config.supportContact.trim().ifBlank { DEFAULT_WHATSAPP_NUMBER }.take(120)
             val payload = mapOf(
                 "chatEnabled" to config.chatEnabled,
@@ -423,6 +450,7 @@ class AdminConfigAndEntitlementRepository(
                 "billingPeriodLabel" to config.billingPeriodLabel.trim().ifBlank { "شهري" }.take(40),
                 "paymentInstructions" to config.paymentInstructions.trim().take(1000),
                 "supportContact" to normalizedContact,
+                "aiServerUrl" to normalizedServerUrl,
                 "freeUsageLimit" to config.freeUsageLimit.coerceIn(0L, 100_000L),
                 "proUsageLimit" to config.proUsageLimit.coerceIn(0L, 1_000_000L),
                 "updatedByEmail" to (user.email ?: ADMIN_EMAIL).take(160),
@@ -487,6 +515,7 @@ class AdminConfigAndEntitlementRepository(
         usageCount: Long,
         bonusCredits: Long,
         aiBlocked: Boolean,
+        accountBanned: Boolean,
         upgradeStatus: String,
         upgradeNote: String,
     ): Result<Unit> {
@@ -508,6 +537,7 @@ class AdminConfigAndEntitlementRepository(
                     "usageCount" to usageCount.coerceIn(0L, 10_000_000L),
                     "bonusCredits" to bonusCredits.coerceIn(0L, 10_000_000L),
                     "aiBlocked" to aiBlocked,
+                    "accountBanned" to accountBanned,
                     "upgradeStatus" to safeStatus,
                     "upgradeNote" to upgradeNote.trim().take(500),
                     "updatedAt" to FieldValue.serverTimestamp(),

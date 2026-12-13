@@ -327,8 +327,8 @@ fun AuthScreen(
                         )
                         Text(
                             text = tr(
-                                "يعمل الذكاء الاصطناعي حصرياً عبر Groq AI عالي السرعة (GROQ_API_KEY) مباشرة داخل الـ APK المثبت، مع دعم النماذج المحلية دون إنترنت.",
-                                "AI runs exclusively via high-speed Groq API (GROQ_API_KEY) inside the installed APK, with optional offline local models.",
+                                "يعمل الذكاء الاصطناعي عبر خادم مُعلِّم السحابي الآمن دون الحاجة لأي مفاتيح API من طرفك، مع دعم النماذج المحلية دون إنترنت.",
+                                "AI runs securely via Moallem Cloud Server with zero API keys needed on your device, plus optional offline local models.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,

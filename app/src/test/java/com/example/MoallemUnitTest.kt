@@ -135,41 +135,41 @@ class MoallemUnitTest {
     }
 
     @Test
-    fun mamoGatewayProtocol_exposesExpectedEndpointsAndVerifiedCatalog() {
-        assertEquals("https://api.groq.com/openai/v1", com.example.core.MamoGatewayProtocol.BASE_URL)
-        assertEquals("https://api.groq.com/openai/v1/chat/completions", com.example.core.MamoGatewayProtocol.CHAT_URL)
-        assertEquals("https://api.groq.com/openai/v1/models", com.example.core.MamoGatewayProtocol.MODELS_URL)
-        assertEquals("openai/gpt-oss-120b", com.example.core.MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID)
-        assertEquals("meta-llama/llama-4-scout-17b-16e-instruct", com.example.core.MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID)
-
-        assertFalse(com.example.core.MamoGatewayProtocol.isValidKeyValue("YOUR_GROQ_API_KEY"))
-        assertFalse(com.example.core.MamoGatewayProtocol.isValidKeyValue("   "))
-        assertTrue(com.example.core.MamoGatewayProtocol.isValidKeyValue("gsk_test123"))
-
-        val ids = com.example.core.MamoGatewayProtocol.VERIFIED_GROQ_MODELS.map { it.id }
-        assertTrue("llama-3.3-70b-versatile" in ids)
-        assertTrue("openai/gpt-oss-120b" in ids)
-        assertTrue("openai/gpt-oss-20b" in ids)
-        assertTrue("qwen/qwen3-32b" in ids)
-        assertTrue("meta-llama/llama-4-scout-17b-16e-instruct" in ids)
-
-        val ocrModel = com.example.core.MamoGatewayProtocol.VERIFIED_GROQ_MODELS.first {
-            it.id == com.example.core.MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID
-        }
-        assertTrue(ocrModel.supportsVisionOcr)
+    fun mamoGatewayProtocol_usesCloudflareProxyAndFlexibleResponseParsing() {
+        assertEquals("https://bav.ghifaramamo.workers.dev", com.example.core.MamoGatewayProtocol.BASE_URL)
+        assertEquals("https://bav.ghifaramamo.workers.dev/chat", com.example.core.MamoGatewayProtocol.CHAT_URL)
+        assertEquals("https://bav.ghifaramamo.workers.dev/health", com.example.core.MamoGatewayProtocol.HEALTH_URL)
+        assertEquals("moallem-smart-text", com.example.core.MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID)
+        assertEquals("moallem-smart-vision", com.example.core.MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID)
 
         assertEquals(
-            "https://api.groq.com/openai/v1",
+            "https://bav.ghifaramamo.workers.dev",
             com.example.core.MamoGatewayProtocol.normalizeBaseUrl("  "),
         )
         assertEquals(
-            "https://api.groq.com/openai/v1",
-            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("https://bav.ghifaramamo.workers.dev/"),
+            "https://bav.ghifaramamo.workers.dev",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("https://api.groq.com/openai/v1"),
         )
         assertEquals(
-            "https://api.groq.com/openai/v1",
-            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("api.groq.com/openai/v1/"),
+            "https://bav.ghifaramamo.workers.dev",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("https://bav.ghifaramamo.workers.dev/chat/"),
         )
+        assertEquals(
+            "https://custom.example.workers.dev/chat",
+            com.example.core.MamoGatewayProtocol.chatEndpoint("https://custom.example.workers.dev"),
+        )
+        assertEquals(
+            "https://custom.example.workers.dev/health",
+            com.example.core.MamoGatewayProtocol.healthEndpoint("https://custom.example.workers.dev"),
+        )
+
+        val plainReply = com.example.core.MamoGatewayProtocol.parseChatResponseContent("خطة الدرس جاهزة")
+        assertEquals("خطة الدرس جاهزة", plainReply.first)
+        assertEquals("moallem-smart-text", plainReply.second)
+
+        val sanitized = com.example.core.MamoGatewayProtocol.sanitizeServerError("Invalid Groq gsk_12345 api_key")
+        assertFalse(sanitized.contains("groq", ignoreCase = true))
+        assertFalse(sanitized.contains("gsk_", ignoreCase = true))
     }
 
     @Test
@@ -290,6 +290,23 @@ class MoallemUnitTest {
         val proExam = evaluatePureAccess(com.example.data.AiFeatureKind.EXAM_GEN, config, proUser, isAdmin = false)
         assertTrue(proExam is com.example.data.AiAccessDecision.Allowed)
 
+        // AI-blocked user is rejected with BlockedByAdmin even with PRO
+        val aiBlockedUser = proUser.copy(aiBlocked = true, accountBanned = false)
+        assertTrue(
+            evaluatePureAccess(com.example.data.AiFeatureKind.CHAT, config, aiBlockedUser, isAdmin = false)
+                is com.example.data.AiAccessDecision.BlockedByAdmin
+        )
+
+        // Account-banned user is rejected with AccountBannedByAdmin
+        val bannedUser = proUser.copy(aiBlocked = false, accountBanned = true)
+        assertTrue(
+            evaluatePureAccess(com.example.data.AiFeatureKind.CHAT, config, bannedUser, isAdmin = false)
+                is com.example.data.AiAccessDecision.AccountBannedByAdmin
+        )
+
+        // Default cloud server URL points to Cloudflare Worker proxy
+        assertEquals("https://bav.ghifaramamo.workers.dev", config.effectiveAiServerUrl())
+
         // Admin always has unlimited access
         val adminAccess = evaluatePureAccess(com.example.data.AiFeatureKind.EXAM_GEN, config.copy(examGenEnabled = false), exhaustedUser, isAdmin = true)
         assertTrue(adminAccess is com.example.data.AiAccessDecision.Allowed && adminAccess.isUnlimitedAdmin)
@@ -306,6 +323,9 @@ class MoallemUnitTest {
         }
         if (isAdmin) {
             return com.example.data.AiAccessDecision.Allowed(remainingUses = 999_999L, isUnlimitedAdmin = true)
+        }
+        if (entitlement.accountBanned) {
+            return com.example.data.AiAccessDecision.AccountBannedByAdmin
         }
         if (entitlement.aiBlocked) {
             return com.example.data.AiAccessDecision.BlockedByAdmin

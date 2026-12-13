@@ -34,7 +34,8 @@ function validAiSettings(now = new Date(Date.now() - 1000)) {
     currencyCode: "USD",
     billingPeriodLabel: "شهري",
     paymentInstructions: "تواصل مع الإدارة لتفعيل باقة البرو.",
-    supportContact: ADMIN_EMAIL,
+    supportContact: "0938076209",
+    aiServerUrl: "https://bav.ghifaramamo.workers.dev",
     freeUsageLimit: 10,
     proUsageLimit: 500,
     updatedByEmail: ADMIN_EMAIL,
@@ -51,6 +52,7 @@ function validNewUser(uid, email, displayName, now = new Date(Date.now() - 1000)
     usageCount: 0,
     bonusCredits: 0,
     aiBlocked: false,
+    accountBanned: false,
     upgradeStatus: "NONE",
     upgradeNote: "",
     createdAt: now,
@@ -90,7 +92,7 @@ test("Unauthenticated users cannot read or write app_config or users", async () 
   await assertFails(unauthDb.collection("users").get());
 });
 
-test("Verified admin can write app_config/ai_settings; spoofed unverified admin or regular teacher cannot", async () => {
+test("Verified admin can write app_config/ai_settings including https aiServerUrl; rejects non-https or non-admin", async () => {
   const verifiedAdminDb = testEnv
     .authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true })
     .firestore();
@@ -104,19 +106,25 @@ test("Verified admin can write app_config/ai_settings; spoofed unverified admin 
   await assertFails(spoofedAdminDb.collection("app_config").doc("ai_settings").set(validAiSettings()));
   await assertFails(teacherDb.collection("app_config").doc("ai_settings").set(validAiSettings()));
   await assertFails(verifiedAdminDb.collection("app_config").doc("other_doc").set(validAiSettings()));
+  await assertFails(
+    verifiedAdminDb.collection("app_config").doc("ai_settings").set({
+      ...validAiSettings(),
+      aiServerUrl: "http://insecure.example.com",
+    })
+  );
 
   await assertSucceeds(verifiedAdminDb.collection("app_config").doc("ai_settings").set(validAiSettings()));
   await assertSucceeds(teacherDb.collection("app_config").doc("ai_settings").get());
   await assertFails(teacherDb.collection("app_config").doc("ai_settings").update({ freeUsageLimit: 9999 }));
+  await assertFails(teacherDb.collection("app_config").doc("ai_settings").update({ aiServerUrl: "https://evil.example.com" }));
   await assertFails(teacherDb.collection("app_config").get());
 });
 
-test("Teacher can create FREE user record only and cannot self-escalate to PRO or add bonusCredits", async () => {
+test("Teacher can create FREE unbanned user record only and cannot self-unblock, self-unban, or escalate", async () => {
   const aliceDb = testEnv
     .authenticatedContext(ALICE_UID, { email: "alice@school.edu", email_verified: true })
     .firestore();
 
-  // Reject creating another user's doc or self-assigning PRO
   await assertFails(
     aliceDb.collection("users").doc(BOB_UID).set(validNewUser(BOB_UID, "bob@school.edu", "Bob"))
   );
@@ -129,7 +137,13 @@ test("Teacher can create FREE user record only and cannot self-escalate to PRO o
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).set({
       ...validNewUser(ALICE_UID, "alice@school.edu", "Alice"),
-      id: ALICE_UID, // Forbidden @DocumentId key
+      accountBanned: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      ...validNewUser(ALICE_UID, "alice@school.edu", "Alice"),
+      id: ALICE_UID,
     })
   );
 
@@ -138,7 +152,7 @@ test("Teacher can create FREE user record only and cannot self-escalate to PRO o
     aliceDb.collection("users").doc(ALICE_UID).set(validNewUser(ALICE_UID, "alice@school.edu", "Alice"))
   );
 
-  // Usage increment by +1 succeeds, but +5 or -1 or PRO escalation fails
+  // Usage increment by +1 succeeds, +5 or PRO escalation or aiBlocked/accountBanned tampering fails
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       usageCount: 1,
@@ -154,6 +168,18 @@ test("Teacher can create FREE user record only and cannot self-escalate to PRO o
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       tier: "PRO",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      aiBlocked: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      accountBanned: false,
       updatedAt: new Date(Date.now() - 400),
     })
   );
@@ -181,13 +207,16 @@ test("Teacher can create FREE user record only and cannot self-escalate to PRO o
   );
 });
 
-test("Cross-user isolation: teachers cannot read or list other users; verified admin can list and grant PRO", async () => {
+test("Admin can toggle aiBlocked and accountBanned independently; blocked or banned user cannot increment usage", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().collection("users").doc(BOB_UID).set(
       validNewUser(BOB_UID, "bob@school.edu", "Bob", new Date(Date.now() - 5000))
     );
   });
 
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@school.edu", email_verified: true })
+    .firestore();
   const aliceDb = testEnv
     .authenticatedContext(ALICE_UID, { email: "alice@school.edu", email_verified: true })
     .firestore();
@@ -199,12 +228,58 @@ test("Cross-user isolation: teachers cannot read or list other users; verified a
   await assertFails(aliceDb.collection("users").get());
 
   await assertSucceeds(adminDb.collection("users").get());
+
+  // Admin disables AI only (accountBanned stays false)
   await assertSucceeds(
     adminDb.collection("users").doc(BOB_UID).update({
-      tier: "PRO",
-      bonusCredits: 50,
-      upgradeStatus: "APPROVED",
+      aiBlocked: true,
+      accountBanned: false,
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Blocked user cannot increment usage or unblock themselves
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      usageCount: 1,
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      aiBlocked: false,
+      updatedAt: new Date(Date.now() - 1400),
+    })
+  );
+
+  // Admin bans account completely
+  await assertSucceeds(
+    adminDb.collection("users").doc(BOB_UID).update({
+      tier: "FREE",
+      aiBlocked: true,
+      accountBanned: true,
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Banned user cannot submit upgrade requests or unban/unblock themselves
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      upgradeStatus: "PENDING",
+      upgradeNote: "Please unban",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      accountBanned: false,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).update({
+      aiBlocked: false,
+      updatedAt: new Date(Date.now() - 400),
     })
   );
 

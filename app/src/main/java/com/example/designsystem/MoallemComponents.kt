@@ -476,6 +476,52 @@ fun LuxuryEmptyState(
 }
 
 @Composable
+fun AiBlockedBanner(
+    modifier: Modifier = Modifier,
+    supportContact: String = "0938076209",
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("ai_blocked_banner"),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = tr("تنبيه إيقاف الذكاء", "AI Disabled Warning"),
+                tint = MaterialTheme.colorScheme.error,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = tr(
+                        "تم إيقاف ميزات الذكاء الاصطناعي لهذا الحساب",
+                        "AI Features Disabled for This Account",
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text = tr(
+                        "يمكنك متابعة إدارة صفوفك وطلابك وعلاماتك محلياً بشكل طبيعي، أو التواصل عبر واتساب ($supportContact) لإعادة التفعيل.",
+                        "You can continue managing classes, students, and grades locally, or contact support ($supportContact) to re-enable AI.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun ConfirmDangerDialog(
     title: String,
     message: String,

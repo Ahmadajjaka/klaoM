@@ -8,7 +8,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -16,10 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -30,6 +35,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.core.authStateFlow
 import com.example.core.configureAppCheck
 import com.example.data.AppPreferences
+import com.example.data.WhatsAppSupportHelper
 import com.example.designsystem.CinematicSplashScreen
 import com.example.designsystem.MoallemReferenceBottomBar
 import com.example.designsystem.ProvideAppStrings
@@ -39,6 +45,7 @@ import com.example.feature.admin.AdminControlPanelScreen
 import com.example.feature.admin.AdminFingerprintsAutoDialog
 import com.example.feature.ai.AiAssistantScreen
 import com.example.feature.auth.AuthScreen
+import com.example.feature.auth.signOutFromGoogle
 import com.example.feature.backup.BackupAndSyncScreen
 import com.example.feature.calendar.ScheduleScreen
 import com.example.feature.classes.ClassesAndStudentsScreen
@@ -76,7 +83,7 @@ object MoallemRoutes {
     const val ANALYTICS = "analytics"
     const val BACKUP = "backup"
     const val MODELS = "models"
-    const val GROQ_MODELS = "groq_models"
+    const val CLOUD_SERVER = "cloud_server"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
     const val ADMIN_PANEL = "admin_panel"
@@ -146,8 +153,16 @@ private fun MoallemRootApp(container: AppContainer) {
                     )
                     val vmPrefs by viewModel.preferences.collectAsStateWithLifecycle()
                     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+                    val isAccountBanned by viewModel.isAccountBannedForCurrentUser.collectAsStateWithLifecycle()
+                    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
 
-                    if (!vmPrefs.onboardingCompleted) {
+                    if (isAccountBanned) {
+                        AccountBannedScreen(
+                            userEmail = signedInUser.email.orEmpty(),
+                            supportContact = aiConfig.effectiveWhatsAppContact(),
+                            onBlockedToast = { viewModel.showToast(it) },
+                        )
+                    } else if (!vmPrefs.onboardingCompleted) {
                         OnboardingScreen(
                             viewModel = viewModel,
                             onComplete = { viewModel.setOnboardingCompleted(true) },
@@ -158,6 +173,110 @@ private fun MoallemRootApp(container: AppContainer) {
                             toastMessage = toastMessage,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountBannedScreen(
+    userEmail: String,
+    supportContact: String,
+    onBlockedToast: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val ext = LocalMoallemColors.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .testTag("account_banned_screen"),
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Block,
+                    contentDescription = tr("الحساب محظور", "Account Suspended"),
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(56.dp),
+                )
+                Text(
+                    text = tr("تم حظر هذا الحساب بالكامل", "Account Suspended"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+                if (userEmail.isNotBlank()) {
+                    Text(
+                        text = userEmail,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Text(
+                    text = tr(
+                        "تم إيقاف الوصول إلى التطبيق لهذا الحساب من قِبل الإدارة. يمكنك التواصل مع الدعم الفني عبر واتساب ($supportContact) أو تسجيل الخروج بحساب آخر.",
+                        "App access for this account has been suspended by the administrator. Contact support via WhatsApp ($supportContact) or sign out.",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+
+                Button(
+                    onClick = {
+                        val opened = WhatsAppSupportHelper.openWhatsAppChat(
+                            context = context,
+                            rawContact = supportContact,
+                            message = "مرحباً، أود الاستفسار عن حالة حظر حسابي ($userEmail) في تطبيق مُعلِّم PRO.",
+                        )
+                        if (!opened) {
+                            onBlockedToast("رابط واتساب الدعم: ${WhatsAppSupportHelper.buildWhatsAppUrl(supportContact)}")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.gold, contentColor = ext.onGoldContainer),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("banned_whatsapp_contact_button"),
+                ) {
+                    Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("التواصل مع الإدارة ($supportContact)", "Contact Admin ($supportContact)"))
+                }
+
+                OutlinedButton(
+                    onClick = { signOutFromGoogle(credentialManager, scope) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("banned_sign_out_button"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("تسجيل الخروج", "Sign Out"))
                 }
             }
         }
@@ -364,7 +483,7 @@ private fun MoallemMainShell(
                             initialCategory = pendingVoiceCategory,
                             onOpenDocuments = { navigateTo(MoallemRoutes.DOCUMENTS) },
                             onOpenLocalModels = { navigateTo(MoallemRoutes.MODELS) },
-                            onOpenGroqModels = { navigateTo(MoallemRoutes.GROQ_MODELS) },
+                            onOpenGroqModels = { navigateTo(MoallemRoutes.CLOUD_SERVER) },
                             onOpenOcrScanner = { navigateTo(MoallemRoutes.OCR_SCANNER) },
                         )
                         LaunchedEffect(pendingVoicePrompt) {
@@ -385,7 +504,7 @@ private fun MoallemMainShell(
                         ExamLabScreen(
                             viewModel = viewModel,
                             onOpenAiGrading = { navigateTo(MoallemRoutes.GRADING) },
-                            onOpenGroqModels = { navigateTo(MoallemRoutes.GROQ_MODELS) },
+                            onOpenGroqModels = { navigateTo(MoallemRoutes.CLOUD_SERVER) },
                         )
                     }
                     composable(MoallemRoutes.TOOLS) {
@@ -438,7 +557,7 @@ private fun MoallemMainShell(
                             onBack = { navController.popBackStack() },
                         )
                     }
-                    composable(MoallemRoutes.GROQ_MODELS) {
+                    composable(MoallemRoutes.CLOUD_SERVER) {
                         GroqModelCenterScreen(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() },
@@ -456,7 +575,7 @@ private fun MoallemMainShell(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() },
                             onOpenLocalModels = { navigateTo(MoallemRoutes.MODELS) },
-                            onOpenGroqModels = { navigateTo(MoallemRoutes.GROQ_MODELS) },
+                            onOpenGroqModels = { navigateTo(MoallemRoutes.CLOUD_SERVER) },
                             onOpenAdminPanel = { navigateTo(MoallemRoutes.ADMIN_PANEL) },
                         )
                     }

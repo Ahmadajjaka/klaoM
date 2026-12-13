@@ -539,7 +539,7 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f),
                         )
                         QuickSquareShortcut(
-                            label = tr("ماسح الكتب OCR", "Groq OCR"),
+                            label = tr("ماسح الكتب OCR", "Smart OCR"),
                             icon = Icons.Filled.DocumentScanner,
                             boxColor = Color(0xFFB5892E),
                             onClick = { onNavigateRoute(MoallemRoutes.OCR_SCANNER) },
@@ -611,7 +611,7 @@ fun DashboardScreen(
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(
-                                        tr("أنشئ مستند PDF أو Word أو امسح كتاباً عبر Groq OCR", "Create PDF/Word or scan pages with Groq OCR"),
+                                        tr("أنشئ مستند PDF أو Word أو امسح كتاباً عبر OCR", "Create PDF/Word or scan pages with Smart OCR"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

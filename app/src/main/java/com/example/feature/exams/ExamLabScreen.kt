@@ -147,6 +147,8 @@ private fun ExamBuilderTab(
     val profile by viewModel.activeProfile.collectAsStateWithLifecycle()
     val genState by viewModel.examGenState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val isAiBlocked by viewModel.isAiBlockedForCurrentUser.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val ext = LocalMoallemColors.current
 
     var country by remember(profile) { mutableStateOf(profile?.country?.ifBlank { "سوريا" } ?: "سوريا") }
@@ -193,6 +195,9 @@ private fun ExamBuilderTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isAiBlocked) {
+            AiBlockedBanner(supportContact = aiConfig.effectiveWhatsAppContact())
+        }
         SectionHeader(title = tr("مواصفات الورقة الامتحانية", "Exam Specification"))
 
         // Template & AI Blueprint selector
@@ -393,7 +398,7 @@ private fun ExamBuilderTab(
                     template = selectedTemplate,
                 )
             },
-            enabled = genState !is ExamGenState.Generating,
+            enabled = !isAiBlocked && genState !is ExamGenState.Generating,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)

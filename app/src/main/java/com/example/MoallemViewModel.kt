@@ -146,6 +146,14 @@ class MoallemViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val isAccountBannedForCurrentUser: StateFlow<Boolean> = combine(userEntitlement, isAdmin) { doc, admin ->
+        !admin && (doc?.accountBanned == true)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isAiBlockedForCurrentUser: StateFlow<Boolean> = combine(userEntitlement, isAdmin) { doc, admin ->
+        !admin && (doc?.aiBlocked == true || doc?.accountBanned == true)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val adminUsersList: StateFlow<List<UserEntitlementDoc>> = adminRepo.observeAllUsersForAdmin()
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -266,7 +274,7 @@ class MoallemViewModel(
     private val _gatewayHealth = MutableStateFlow<GatewayHealthStatus?>(null)
     val gatewayHealth: StateFlow<GatewayHealthStatus?> = _gatewayHealth.asStateFlow()
 
-    private val _gatewayModels = MutableStateFlow<List<GatewayModelInfo>>(MamoGatewayProtocol.VERIFIED_GROQ_MODELS)
+    private val _gatewayModels = MutableStateFlow<List<GatewayModelInfo>>(MamoGatewayProtocol.INTERNAL_CAPABILITY_PROFILES)
     val gatewayModels: StateFlow<List<GatewayModelInfo>> = _gatewayModels.asStateFlow()
 
     private val _modelsFromServer = MutableStateFlow(false)
@@ -331,7 +339,7 @@ class MoallemViewModel(
             repo.ensureBuiltInCurricula()
             repo.ensureBuiltInTemplates()
             container.localModelManager.ensureBuiltInCatalog()
-            prefsRepo.ensureGptOssDefaultMigrated()
+            prefsRepo.ensureCloudflareProxyMigrated()
             val initialPrefs = prefsRepo.preferences.first()
             Firebase.auth.currentUser?.let { user ->
                 adminRepo.ensureSignedInDocuments(user)
@@ -339,14 +347,18 @@ class MoallemViewModel(
                     _showAdminFingerprintsDialog.value = true
                 }
             }
-            container.mamoGateway.setBaseUrl(initialPrefs.gatewayBaseUrl)
-            container.mamoGateway.setApiKey(initialPrefs.customGroqApiKey)
-            val cached = initialPrefs.cachedGatewayModelsJson
-            if (cached.isNotBlank()) {
-                runCatching { MamoGatewayProtocol.parseModelsCatalogJson(cached) }
-                    .onSuccess { if (it.isNotEmpty()) _gatewayModels.value = it }
-            }
+            val initialServerUrl = MamoGatewayProtocol.normalizeBaseUrl(initialPrefs.gatewayBaseUrl)
+            container.mamoGateway.setBaseUrl(initialServerUrl)
             refreshGatewayStatusAndModels()
+        }
+        viewModelScope.launch {
+            aiConfig
+                .map { it.effectiveAiServerUrl() }
+                .distinctUntilChanged()
+                .collect { serverUrl ->
+                    container.mamoGateway.setBaseUrl(serverUrl)
+                    prefsRepo.setGatewayBaseUrl(serverUrl)
+                }
         }
     }
 
@@ -417,6 +429,7 @@ class MoallemViewModel(
         usageCount: Long,
         bonusCredits: Long,
         aiBlocked: Boolean,
+        accountBanned: Boolean,
         upgradeStatus: String,
         upgradeNote: String,
     ) = viewModelScope.launch {
@@ -428,13 +441,14 @@ class MoallemViewModel(
             usageCount = usageCount,
             bonusCredits = bonusCredits,
             aiBlocked = aiBlocked,
+            accountBanned = accountBanned,
             upgradeStatus = upgradeStatus,
             upgradeNote = upgradeNote,
         )
         _isAdminSaving.value = false
         res.fold(
             onSuccess = {
-                _adminLastSuccessMsg.value = "تم تحديث حالة المستخدم وحصته بنجاح ✓"
+                _adminLastSuccessMsg.value = "تم تحديث حالة المستخدم وحصته وصلاحياته بنجاح ✓"
                 showToast("تم تحديث صلاحيات وحصة المستخدم بنجاح")
             },
             onFailure = { e -> showToast("تعذر التحديث: ${e.localizedMessage ?: "خطأ"}") },
@@ -444,6 +458,39 @@ class MoallemViewModel(
     private fun hasReadyLocalOnDeviceModel(): Boolean {
         val active = activeLocalModel.value ?: return false
         return active.localFilePath.isNotBlank() && File(active.localFilePath).exists()
+    }
+
+    private suspend fun ensureAiActionAllowed(
+        feature: AiFeatureKind,
+        willUseCloud: Boolean,
+        onBlockedMessage: (String) -> Unit,
+    ): Boolean {
+        val config = aiConfig.value
+        val entitlement = userEntitlement.value
+        val admin = adminRepo.isUserAdmin(Firebase.auth.currentUser)
+
+        if (!admin && entitlement?.accountBanned == true) {
+            val msg = "تم حظر هذا الحساب بالكامل من قِبل الإدارة."
+            onBlockedMessage(msg)
+            showToast(msg)
+            return false
+        }
+        if (!admin && entitlement?.aiBlocked == true) {
+            val msg = "تم إيقاف ميزات الذكاء الاصطناعي لهذا الحساب من قِبل الإدارة. يمكنك متابعة إدارة الصفوف والدرجات محلياً."
+            onBlockedMessage(msg)
+            showToast(msg)
+            return false
+        }
+        if (!willUseCloud) {
+            if (!admin && !config.isFeatureEnabled(feature)) {
+                val msg = "تم إيقاف ميزة «${feature.titleAr}» مؤقتاً من لوحة تحكم الإدارة."
+                onBlockedMessage(msg)
+                showToast(msg)
+                return false
+            }
+            return true
+        }
+        return ensureCloudAiAccessAndConsume(feature, onBlockedMessage)
     }
 
     private suspend fun ensureCloudAiAccessAndConsume(
@@ -468,8 +515,14 @@ class MoallemViewModel(
                 showToast(msg)
                 false
             }
+            AiAccessDecision.AccountBannedByAdmin -> {
+                val msg = "تم حظر هذا الحساب بالكامل من قِبل الإدارة."
+                onBlockedMessage(msg)
+                showToast(msg)
+                false
+            }
             AiAccessDecision.BlockedByAdmin -> {
-                val msg = "تم إيقاف استخدام الذكاء السحابي لهذا الحساب من قِبل الإدارة. يمكنك المتابعة بالعمل المحلي."
+                val msg = "تم إيقاف ميزات الذكاء الاصطناعي لهذا الحساب من قِبل الإدارة. يمكنك المتابعة بالعمل المحلي."
                 onBlockedMessage(msg)
                 showToast(msg)
                 false
@@ -501,58 +554,45 @@ class MoallemViewModel(
         val normalized = MamoGatewayProtocol.normalizeBaseUrl(rawUrl)
         prefsRepo.setGatewayBaseUrl(normalized)
         container.mamoGateway.setBaseUrl(normalized)
-        showToast("تم حفظ عنوان خادم Groq وفحص الاتصال...")
-        refreshGatewayStatusAndModels()
-    }
-
-    fun updateCustomGroqApiKey(rawKey: String) = viewModelScope.launch {
-        val cleaned = rawKey.trim()
-        prefsRepo.setCustomGroqApiKey(cleaned)
-        container.mamoGateway.setApiKey(cleaned)
-        showToast(if (cleaned.isBlank()) "تمت العودة إلى مفتاح البناء الافتراضي" else "تم حفظ مفتاح Groq API وجارٍ فحص الاتصال...")
+        showToast("تم تحديث عنوان خادم التطبيق وجارٍ فحص الاتصال...")
         refreshGatewayStatusAndModels()
     }
 
     fun refreshGatewayStatusAndModels() = viewModelScope.launch {
-        container.mamoGateway.setBaseUrl(preferences.value.gatewayBaseUrl)
-        container.mamoGateway.setApiKey(preferences.value.customGroqApiKey)
-        _gatewayHealth.value = container.mamoGateway.checkHealth()
-        val sync = container.mamoGateway.fetchModels()
-        _gatewayModels.value = sync.models
-        _modelsFromServer.value = sync.fromServer
-        _modelsSyncMessage.value = if (preferences.value.isArabic) sync.messageAr else sync.messageEn
-        if (sync.fromServer && sync.rawJson.isNotBlank()) {
-            prefsRepo.setCachedGatewayModelsJson(sync.rawJson)
-        }
-    }
-
-    fun selectGroqModel(modelId: String, modelDisplayName: String = modelId) = viewModelScope.launch {
-        prefsRepo.setSelectedGroqModelId(modelId)
-        showToast("تم التبديل إلى نموذج: $modelDisplayName")
-    }
-
-    fun resetDefaultGroqModel() = viewModelScope.launch {
-        prefsRepo.setSelectedGroqModelId(MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID)
-        showToast("تمت استعادة النموذج الأساسي: Groq GPT-OSS 120B")
-    }
-
-    fun selectOcrModel(modelId: String) = viewModelScope.launch {
-        prefsRepo.setSelectedOcrModelId(modelId)
-        showToast("تم تعيين نموذج OCR إلى: $modelId")
+        val activeUrl = aiConfig.value.effectiveAiServerUrl().ifBlank { preferences.value.gatewayBaseUrl }
+        container.mamoGateway.setBaseUrl(activeUrl)
+        val health = container.mamoGateway.checkHealth()
+        _gatewayHealth.value = health
+        _gatewayModels.value = MamoGatewayProtocol.INTERNAL_CAPABILITY_PROFILES
+        _modelsFromServer.value = health.isConnected
+        _modelsSyncMessage.value = if (preferences.value.isArabic) health.messageAr else health.messageEn
     }
 
     fun testGatewayModel(
-        modelId: String,
+        modelId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
         customPrompt: String = "مرحباً، أجب بجملة تعليمية قصيرة لتأكيد عملك.",
     ) = viewModelScope.launch {
+        if (!ensureAiActionAllowed(AiFeatureKind.CHAT, willUseCloud = true) { msg ->
+                _modelTestResults.value = _modelTestResults.value + (
+                    modelId to ModelTestResult(
+                        success = false,
+                        requestedModelId = modelId,
+                        actualModelId = "خادم مُعلِّم الذكي",
+                        latencyMs = 0L,
+                        responsePreview = "",
+                        errorMessage = msg,
+                    )
+                )
+            }
+        ) return@launch
         _testingModelId.value = modelId
         val result = container.mamoGateway.testModel(modelId, customPrompt)
         _modelTestResults.value = _modelTestResults.value + (modelId to result)
         _testingModelId.value = null
         if (result.success) {
-            showToast("نجح الاتصال بالنموذج (${result.latencyMs} ms)")
+            showToast("نجح الاتصال بخادم مُعلِّم الذكي (${result.latencyMs} ms)")
         } else {
-            showToast("فشل اختبار النموذج: ${result.errorMessage ?: "خطأ"}")
+            showToast("تعذر الاتصال بالخادم: ${result.errorMessage ?: "خطأ"}")
         }
     }
 
@@ -562,15 +602,15 @@ class MoallemViewModel(
 
     fun runDocumentOcr(bitmap: Bitmap, scanModeLabel: String) = viewModelScope.launch {
         _documentOcrState.value = DocumentOcrState.Scanning
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.OCR_GRADING) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.OCR_GRADING, willUseCloud = true) { msg ->
                 _documentOcrState.value = DocumentOcrState.Error(msg)
             }
         ) return@launch
         try {
-            val ocrModelId = preferences.value.selectedOcrModelId
-            val res = ai.scanDocumentOcr(bitmap, scanModeLabel, ocrModelId)
+            val ocrProfileId = preferences.value.selectedOcrProfileId
+            val res = ai.scanDocumentOcr(bitmap, scanModeLabel, ocrProfileId)
             _documentOcrState.value = DocumentOcrState.Success(res)
-            repo.logAudit("GROQ_OCR_SCAN", "مسح $scanModeLabel عبر ${res.modelUsed} (${res.latencyMs} ms)")
+            repo.logAudit("SMART_OCR_SCAN", "مسح $scanModeLabel (${res.latencyMs} ms)")
             showToast("تم استخراج النص بالذكاء الاصطناعي بنجاح")
         } catch (e: GatewayCallException) {
             Log.w(TAG, "OCR scan unavailable: ${e.message}")
@@ -618,7 +658,7 @@ class MoallemViewModel(
             DocumentSampleReader.resolveDisplayName(container.appContext, uri)
         }
         _templateLearnState.value = TemplateLearnState.Analyzing(fileName)
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.TEMPLATE_CLONE) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.TEMPLATE_CLONE, willUseCloud = true) { msg ->
                 _templateLearnState.value = TemplateLearnState.Error(msg)
             }
         ) return@launch
@@ -630,8 +670,8 @@ class MoallemViewModel(
                 sampleText = sample.extractedText,
                 sampleBitmaps = sample.previewBitmaps,
                 fileName = sample.fileName,
-                ocrModelId = preferences.value.selectedOcrModelId,
-                chatModelId = preferences.value.selectedGroqModelId,
+                ocrModelId = preferences.value.selectedOcrProfileId,
+                chatModelId = preferences.value.selectedCloudProfileId,
             )
             _templateLearnState.value = TemplateLearnState.Ready(blueprint)
             showToast("تم تحليل أسلوب النموذج الجاهز — يمكنك تعديله وحفظه في مكتبة القوالب")
@@ -645,7 +685,7 @@ class MoallemViewModel(
 
     fun analyzeTemplateSampleBitmap(bitmap: Bitmap, label: String = "نموذج ممسوح بالكاميرا") = viewModelScope.launch {
         _templateLearnState.value = TemplateLearnState.Analyzing(label)
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.TEMPLATE_CLONE) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.TEMPLATE_CLONE, willUseCloud = true) { msg ->
                 _templateLearnState.value = TemplateLearnState.Error(msg)
             }
         ) return@launch
@@ -654,8 +694,8 @@ class MoallemViewModel(
                 sampleText = null,
                 sampleBitmaps = listOf(bitmap),
                 fileName = label,
-                ocrModelId = preferences.value.selectedOcrModelId,
-                chatModelId = preferences.value.selectedGroqModelId,
+                ocrModelId = preferences.value.selectedOcrProfileId,
+                chatModelId = preferences.value.selectedCloudProfileId,
             )
             _templateLearnState.value = TemplateLearnState.Ready(blueprint)
             showToast("تم تحليل صورة النموذج الجاهز بنجاح")
@@ -673,7 +713,7 @@ class MoallemViewModel(
             return@launch
         }
         _templateLearnState.value = TemplateLearnState.Analyzing(title)
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.TEMPLATE_CLONE) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.TEMPLATE_CLONE, willUseCloud = true) { msg ->
                 _templateLearnState.value = TemplateLearnState.Error(msg)
             }
         ) return@launch
@@ -682,8 +722,8 @@ class MoallemViewModel(
                 sampleText = pastedText,
                 sampleBitmaps = emptyList(),
                 fileName = title,
-                ocrModelId = preferences.value.selectedOcrModelId,
-                chatModelId = preferences.value.selectedGroqModelId,
+                ocrModelId = preferences.value.selectedOcrProfileId,
+                chatModelId = preferences.value.selectedCloudProfileId,
             )
             _templateLearnState.value = TemplateLearnState.Ready(blueprint)
             showToast("تم استخلاص بصمة الأسلوب والهيكل من النص")
@@ -763,8 +803,8 @@ class MoallemViewModel(
             showToast("نطاق الصفحات المحدد غير صالح (إجمالي الصفحات: ${session.totalPages})")
             return@launch
         }
-        val ocrModel = preferences.value.selectedOcrModelId
-        val chatModel = preferences.value.selectedGroqModelId
+        val ocrModel = preferences.value.selectedOcrProfileId
+        val chatModel = preferences.value.selectedCloudProfileId
 
         val accumulatedTexts = _bookExtractionState.value.pageExtractedTexts.toMutableMap()
         val keptOtherPages = _bookExtractionState.value.questions
@@ -775,7 +815,7 @@ class MoallemViewModel(
             progress = BookExtractionProgress.Extracting(0, targetPages.size, targetPages.first()),
         )
 
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.BOOK_EXTRACTOR) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.BOOK_EXTRACTOR, willUseCloud = true) { msg ->
                 _bookExtractionState.value = _bookExtractionState.value.copy(
                     progress = BookExtractionProgress.Error(msg),
                 )
@@ -840,12 +880,12 @@ class MoallemViewModel(
         questionsPerPage: Int,
     ) = viewModelScope.launch {
         val session = _bookExtractionState.value.session ?: return@launch
-        val ocrModel = preferences.value.selectedOcrModelId
-        val chatModel = preferences.value.selectedGroqModelId
+        val ocrModel = preferences.value.selectedOcrProfileId
+        val chatModel = preferences.value.selectedCloudProfileId
         _bookExtractionState.value = _bookExtractionState.value.copy(
             progress = BookExtractionProgress.Extracting(1, 1, pageNumber),
         )
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.BOOK_EXTRACTOR) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.BOOK_EXTRACTOR, willUseCloud = true) { msg ->
                 _bookExtractionState.value = _bookExtractionState.value.copy(
                     progress = BookExtractionProgress.Error(msg),
                 )
@@ -1216,11 +1256,8 @@ class MoallemViewModel(
                 val prefs = preferences.value
                 val offlineOnly = prefs.preferredAiMode == "OFFLINE_ONLY"
                 val allowCloud = prefs.allowCloudAiFallback
-                // The Assistant screen must honor the selected Groq model even when a
-                // downloaded local model is active. Local inference is used only when
-                // the user explicitly disables cloud mode.
-                val useGroqGateway = !offlineOnly && allowCloud
-                if (useGroqGateway && !ensureCloudAiAccessAndConsume(AiFeatureKind.CHAT) { msg ->
+                val useCloudServer = !offlineOnly && allowCloud
+                if (!ensureAiActionAllowed(AiFeatureKind.CHAT, willUseCloud = useCloudServer) { msg ->
                         _aiStreamState.value = AiStreamState.Error(msg)
                     }
                 ) return@launch
@@ -1242,9 +1279,9 @@ class MoallemViewModel(
                     if (subjectHint.isNotBlank()) append(" المادة: $subjectHint.")
                 }
 
-                val gatewayModelId = prefs.selectedGroqModelId.ifBlank { "openai/gpt-oss-120b" }
+                val cloudProfileId = prefs.selectedCloudProfileId
                 var finalOutput = ""
-                if (useGroqGateway) {
+                if (useCloudServer) {
                     val systemPrompt = """
                         أنت «مُعلِّم PRO»، مساعد تعليمي احترافي للمدرسين.
                         أجب بلغة المدرس، بدقة تربوية وعلمية، ونظّم الإجابة بعناوين ونقاط واضحة.
@@ -1259,17 +1296,16 @@ class MoallemViewModel(
                         }
                         add("user" to prompt)
                     }
-                    // Direct Gateway call: no Firebase AI Logic / Gemini fallback on this screen.
-                    val (reply, actualModel) = container.mamoGateway.chat(
-                        modelId = gatewayModelId,
+                    val (reply, _) = container.mamoGateway.chat(
+                        modelId = cloudProfileId,
                         messages = messages,
                     )
-                    finalOutput = "$reply\n\n— تمت الإجابة عبر Groq: $actualModel"
+                    finalOutput = reply
                     _aiStreamState.value = AiStreamState.Streaming(finalOutput)
                 } else {
                     ai.streamChat(
                         taskCategory, contextText, prior, prompt,
-                        offlineOnly, allowCloud, gatewayModelId
+                        offlineOnly, allowCloud, cloudProfileId
                     ).collect { partial ->
                         finalOutput = partial
                         _aiStreamState.value = AiStreamState.Streaming(partial)
@@ -1290,12 +1326,8 @@ class MoallemViewModel(
                     _aiStreamState.value = AiStreamState.Error("لم يتم استلام رد من المساعد.")
                 }
             } catch (e: GatewayCallException) {
-                Log.e(TAG, "MAMO Groq Gateway chat failed", e)
-                _aiStreamState.value = AiStreamState.Error(
-                    message = e.message,
-                    failedModelId = e.failedModelId,
-                    suggestedModelId = e.suggestedModelId,
-                )
+                Log.e(TAG, "Cloud AI chat failed", e)
+                _aiStreamState.value = AiStreamState.Error(message = e.message)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI chat timed out", e)
                 _aiStreamState.value = AiStreamState.Error("انتهت مهلة الاستجابة. يرجى المحاولة مرة أخرى.")
@@ -1303,7 +1335,7 @@ class MoallemViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI chat failed", e)
-                _aiStreamState.value = AiStreamState.Error(e.localizedMessage ?: "حدث خطأ أثناء الاتصال بخادم Groq.")
+                _aiStreamState.value = AiStreamState.Error(e.localizedMessage ?: "حدث خطأ أثناء الاتصال بخادم التطبيق الذكي.")
             }
         }
     }
@@ -1343,12 +1375,12 @@ class MoallemViewModel(
                 val offlineOnly = preferences.value.preferredAiMode == "OFFLINE_ONLY"
                 val allowCloud = preferences.value.allowCloudAiFallback
                 val willUseCloud = !(offlineOnly || !allowCloud || hasReadyLocalOnDeviceModel())
-                if (willUseCloud && !ensureCloudAiAccessAndConsume(AiFeatureKind.EXAM_GEN) { msg ->
+                if (!ensureAiActionAllowed(AiFeatureKind.EXAM_GEN, willUseCloud = willUseCloud) { msg ->
                         _examGenState.value = ExamGenState.Error(msg)
                     }
                 ) return@launch
 
-                val gatewayModelId = preferences.value.selectedGroqModelId
+                val gatewayModelId = preferences.value.selectedCloudProfileId
                 val result = ai.generateExam(
                     country = country,
                     curriculum = curriculum,
@@ -1530,7 +1562,7 @@ class MoallemViewModel(
         maxScore: Double,
     ) = viewModelScope.launch {
         _answerKeyExtractState.value = AnswerKeyExtractState.Extracting
-        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.OCR_GRADING) { msg ->
+        if (!ensureAiActionAllowed(AiFeatureKind.OCR_GRADING, willUseCloud = true) { msg ->
                 _answerKeyExtractState.value = AnswerKeyExtractState.Error(msg)
             }
         ) return@launch
@@ -1540,8 +1572,8 @@ class MoallemViewModel(
                 bitmaps = bitmaps,
                 examTitle = examTitle,
                 maxScore = maxScore,
-                ocrModelId = preferences.value.selectedOcrModelId,
-                chatModelId = preferences.value.selectedGroqModelId,
+                ocrModelId = preferences.value.selectedOcrProfileId,
+                chatModelId = preferences.value.selectedCloudProfileId,
             )
             _answerKeyExtractState.value = AnswerKeyExtractState.Ready(items)
             showToast("تم استخراج وهيكلة ${items.size} سؤالاً مع الحل النموذجي المرجعي")
@@ -1566,7 +1598,7 @@ class MoallemViewModel(
     ) {
         viewModelScope.launch {
             _gradingAiState.value = GradingAiState.Analyzing
-            if (!ensureCloudAiAccessAndConsume(AiFeatureKind.OCR_GRADING) { msg ->
+            if (!ensureAiActionAllowed(AiFeatureKind.OCR_GRADING, willUseCloud = true) { msg ->
                     _gradingAiState.value = GradingAiState.Error(msg)
                 }
             ) return@launch
@@ -1577,8 +1609,8 @@ class MoallemViewModel(
                     answerKey = answerKey,
                     maxScore = maxScore,
                     allowAlternativePhrasing = allowAlternativePhrasing,
-                    ocrModelId = preferences.value.selectedOcrModelId,
-                    chatModelId = preferences.value.selectedGroqModelId,
+                    ocrModelId = preferences.value.selectedOcrProfileId,
+                    chatModelId = preferences.value.selectedCloudProfileId,
                 )
                 val breakdownArr = JSONArray()
                 res.items.forEach { item ->

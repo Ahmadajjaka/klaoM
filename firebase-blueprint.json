@@ -2,7 +2,7 @@
   "entities": {
     "AiSettingsConfig": {
       "title": "AiSettingsConfig",
-      "description": "Global AI feature toggles, Pro tier gating, subscription pricing, and usage quotas controlled exclusively by admin bebbsjs587@gmail.com.",
+      "description": "Global AI feature toggles, Pro tier gating, Cloudflare server URL, subscription pricing, and usage quotas controlled exclusively by admin bebbsjs587@gmail.com.",
       "type": "object",
       "properties": {
         "chatEnabled": { "type": "boolean", "description": "Enable/disable AI Assistant Chat globally." },
@@ -19,7 +19,8 @@
         "currencyCode": { "type": "string", "description": "Currency symbol or code (e.g. USD, SAR, SYP)." },
         "billingPeriodLabel": { "type": "string", "description": "Subscription duration label (e.g. شهري, سنوي)." },
         "paymentInstructions": { "type": "string", "description": "Instructions shown to teachers requesting Pro upgrade." },
-        "supportContact": { "type": "string", "description": "Contact email, phone, or handle for Pro activation." },
+        "supportContact": { "type": "string", "description": "WhatsApp support number or handle for Pro activation." },
+        "aiServerUrl": { "type": "string", "description": "Cloudflare Worker base URL for cloud AI requests (default https://bav.ghifaramamo.workers.dev)." },
         "freeUsageLimit": { "type": "integer", "description": "Total AI usage count allowed for FREE users." },
         "proUsageLimit": { "type": "integer", "description": "Total AI usage count allowed for PRO users." },
         "updatedByEmail": { "type": "string", "description": "Admin email that last modified settings." },
@@ -49,7 +50,7 @@
     },
     "UserEntitlement": {
       "title": "UserEntitlement",
-      "description": "Per-user AI tier (FREE/PRO), usage quota counter, bonus credits, and Pro upgrade request state. All teacher educational records stay local in Room.",
+      "description": "Per-user AI tier (FREE/PRO), usage quota counter, bonus credits, AI blocking, account ban state, and Pro upgrade request state. All teacher educational records stay local in Room.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the signed-in teacher." },
@@ -58,7 +59,8 @@
         "tier": { "type": "string", "enum": ["FREE", "PRO"], "description": "Subscription tier managed by admin." },
         "usageCount": { "type": "integer", "description": "Consumed cloud AI requests count." },
         "bonusCredits": { "type": "integer", "description": "Extra AI requests granted by admin." },
-        "aiBlocked": { "type": "boolean", "description": "Whether admin has paused cloud AI access for this user." },
+        "aiBlocked": { "type": "boolean", "description": "Whether admin has disabled all AI features for this user." },
+        "accountBanned": { "type": "boolean", "description": "Whether admin has completely banned this account from accessing the app." },
         "upgradeStatus": { "type": "string", "enum": ["NONE", "PENDING", "APPROVED", "REJECTED"], "description": "Pro upgrade request status." },
         "upgradeNote": { "type": "string", "description": "Teacher note or receipt reference for upgrade request." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Immutable server creation timestamp." },
@@ -86,7 +88,7 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserEntitlement" },
-      "description": "Per-user AI quota, subscription tier, and upgrade requests. Isolated per userId with full admin oversight."
+      "description": "Per-user AI quota, subscription tier, AI block / account ban flags, and upgrade requests. Isolated per userId with full admin oversight."
     }
   }
 }

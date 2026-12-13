@@ -53,7 +53,6 @@ fun SettingsScreen(
 
     var showPinDialog by remember { mutableStateOf(false) }
     var showGuideExpanded by remember { mutableStateOf(false) }
-    var groqKeyInput by remember(prefs.customGroqApiKey) { mutableStateOf(prefs.customGroqApiKey) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshMediaFootprint()
@@ -326,9 +325,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Groq AI API & Local Models + Device Readiness
+            // 2. Smart Cloud Server & Local Models + Device Readiness
             item {
-                SectionHeader(title = tr("محرك Groq AI الحصري وفحص الجهاز", "Groq AI Engine & Device Readiness"))
+                SectionHeader(title = tr("خادم الذكاء السحابي وفحص الجهاز", "Cloud AI Server & Device Readiness"))
                 Spacer(Modifier.height(8.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -347,7 +346,7 @@ fun SettingsScreen(
                                 onClick = { viewModel.setPreferredAiMode("LOCAL_FIRST") },
                                 shape = SegmentedButtonDefaults.itemShape(0, 2),
                                 modifier = Modifier.testTag("ai_mode_hybrid_button"),
-                            ) { Text(tr("محلي + Groq AI", "Local + Groq AI")) }
+                            ) { Text(tr("سحابي + محلي", "Cloud + Local")) }
                             SegmentedButton(
                                 selected = prefs.preferredAiMode == "OFFLINE_ONLY",
                                 onClick = { viewModel.setPreferredAiMode("OFFLINE_ONLY") },
@@ -363,8 +362,8 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 tr(
-                                    "تفعيل الذكاء السحابي عبر Groq API فقط (GROQ_API_KEY)",
-                                    "Enable Cloud AI strictly via Groq API (GROQ_API_KEY)",
+                                    "تفعيل الاتصال بخادم مُعلِّم الذكي السحابي",
+                                    "Enable Smart Cloud Server Connection",
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
@@ -375,35 +374,13 @@ fun SettingsScreen(
                             )
                         }
 
-                        OutlinedTextField(
-                            value = groqKeyInput,
-                            onValueChange = { groqKeyInput = it },
-                            label = { Text(tr("مفتاح GROQ_API_KEY (gsk_...)", "GROQ_API_KEY (gsk_...)")) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_groq_key_input"),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Button(
+                            onClick = onOpenGroqModels,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_server_status_button"),
                         ) {
-                            FilledTonalButton(
-                                onClick = { viewModel.updateCustomGroqApiKey(groqKeyInput) },
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_save_groq_key_button"),
-                            ) {
-                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(tr("حفظ المفتاح", "Save Key"), maxLines = 1)
-                            }
-                            Button(
-                                onClick = onOpenGroqModels,
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_open_groq_models_button"),
-                            ) {
-                                Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(tr("نماذج Groq", "Groq Models"), maxLines = 1)
-                            }
+                            Icon(Icons.Filled.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("حالة اتصال خادم الذكاء السحابي", "Cloud Server Connection Status"), maxLines = 1)
                         }
 
                         FilledTonalButton(
@@ -594,10 +571,10 @@ fun SettingsScreen(
 ولّد امتحانات متكاملة أو استخرج الأسئلة صفحة بصفحة من كتب PDF والصور، ووافق على الأسئلة التي تعجبك، وصدّرها مع نسخ A/B/C إلى PDF أو Word.
 
 4) التصحيح الذكي ومقارنة الحل الرسمي (اعتماد إنساني إلزامي):
-ارفع الامتحان الرسمي وحله النموذجي ليقوم Groq بهيكلة الأسئلة، ثم صوّر ورقة الطالب ليقارنها سؤالاً بسؤال مع ضغط الصور بصيغة WebP لتوفير المساحة.
+ارفع الامتحان الرسمي وحله النموذجي لهيكلة الأسئلة تلقائياً، ثم صوّر ورقة الطالب ليقارنها سؤالاً بسؤال مع ضغط الصور بصيغة WebP لتوفير المساحة.
 
-5) الخصوصية ومحرك Groq API الحصري:
-جميع بياناتك الدراسية محلية 100% على جهازك الخاص. ويعمل الذكاء الاصطناعي حصرياً عبر Groq API (GROQ_API_KEY) دون استخدام أي محرك آخر، مع دعم النماذج المحلية للعمل بدون إنترنت. للتواصل عبر واتساب: 0938076209.
+5) الخصوصية والذكاء السحابي الآمن:
+جميع بياناتك الدراسية محلية 100% على جهازك الخاص، وتعمل ميزات الذكاء عبر خادم التطبيق السحابي الموثوق بدون أي مفاتيح من جانبك، مع دعم النماذج المحلية للعمل بدون إنترنت. للتواصل عبر واتساب: 0938076209.
                                 """.trimIndent(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

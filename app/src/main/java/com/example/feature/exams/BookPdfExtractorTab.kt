@@ -60,6 +60,8 @@ fun BookPdfExtractorTab(
 ) {
     val state by viewModel.bookExtractionState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val isAiBlocked by viewModel.isAiBlockedForCurrentUser.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val ext = LocalMoallemColors.current
 
@@ -132,6 +134,11 @@ fun BookPdfExtractorTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isAiBlocked) {
+            item {
+                AiBlockedBanner(supportContact = aiConfig.effectiveWhatsAppContact())
+            }
+        }
         // 1. Source Upload Card
         item {
             Card(
@@ -447,7 +454,7 @@ fun BookPdfExtractorTab(
                                     questionsPerPage = questionsPerPage.toIntOrNull() ?: 3,
                                 )
                             },
-                            enabled = state.progress !is BookExtractionProgress.Extracting,
+                            enabled = !isAiBlocked && state.progress !is BookExtractionProgress.Extracting,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
@@ -492,6 +499,7 @@ fun BookPdfExtractorTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
                                 onClick = { focusPageDialogNumber = pageNum },
+                                enabled = !isAiBlocked,
                                 modifier = Modifier.testTag("refocus_page_$pageNum"),
                             ) {
                                 Text(tr("تركيز إضافي", "Re-focus"))

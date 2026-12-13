@@ -34,11 +34,10 @@ data class AppPreferences(
     val defaultExamDurationMin: Int = 60,
     val allowCloudAiFallback: Boolean = true,
     val preferredAiMode: String = "LOCAL_FIRST", // LOCAL_FIRST, OFFLINE_ONLY
-    val selectedGroqModelId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
-    val selectedOcrModelId: String = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
+    val selectedCloudProfileId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
+    val selectedOcrProfileId: String = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
     val cachedGatewayModelsJson: String = "",
     val gatewayBaseUrl: String = MamoGatewayProtocol.BASE_URL,
-    val customGroqApiKey: String = "",
     val defaultQuestionLanguage: String = "AR", // AR, EN, FR, BILINGUAL
     val defaultNumeralStyle: String = "WESTERN", // WESTERN (123), EASTERN_ARABIC (١٢٣)
     val showAdminFingerprintsOnLogin: Boolean = true,
@@ -63,12 +62,12 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_EXAM_DURATION = intPreferencesKey("default_exam_duration")
         val ALLOW_CLOUD_AI_FALLBACK = booleanPreferencesKey("allow_cloud_ai_fallback")
         val PREFERRED_AI_MODE = stringPreferencesKey("preferred_ai_mode")
-        val SELECTED_GROQ_MODEL_ID = stringPreferencesKey("selected_groq_model_id")
-        val SELECTED_OCR_MODEL_ID = stringPreferencesKey("selected_ocr_model_id")
+        val SELECTED_CLOUD_PROFILE_ID = stringPreferencesKey("selected_groq_model_id")
+        val SELECTED_OCR_PROFILE_ID = stringPreferencesKey("selected_ocr_model_id")
         val CACHED_GATEWAY_MODELS_JSON = stringPreferencesKey("cached_gateway_models_json")
         val GATEWAY_BASE_URL = stringPreferencesKey("gateway_base_url")
-        val CUSTOM_GROQ_API_KEY = stringPreferencesKey("custom_groq_api_key")
-        val MIGRATED_GPT_OSS_DEFAULT = booleanPreferencesKey("migrated_gpt_oss_default")
+        val LEGACY_CUSTOM_KEY = stringPreferencesKey("custom_groq_api_key")
+        val MIGRATED_CLOUDFLARE_PROXY = booleanPreferencesKey("migrated_cloudflare_proxy_v1")
         val DEFAULT_QUESTION_LANGUAGE = stringPreferencesKey("default_question_language")
         val DEFAULT_NUMERAL_STYLE = stringPreferencesKey("default_numeral_style")
         val SHOW_ADMIN_FINGERPRINTS_ON_LOGIN = booleanPreferencesKey("show_admin_fingerprints_on_login")
@@ -95,11 +94,10 @@ class PreferencesRepository(private val context: Context) {
             defaultExamDurationMin = p[Keys.DEFAULT_EXAM_DURATION] ?: 60,
             allowCloudAiFallback = p[Keys.ALLOW_CLOUD_AI_FALLBACK] ?: true,
             preferredAiMode = p[Keys.PREFERRED_AI_MODE] ?: "LOCAL_FIRST",
-            selectedGroqModelId = p[Keys.SELECTED_GROQ_MODEL_ID] ?: MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
-            selectedOcrModelId = p[Keys.SELECTED_OCR_MODEL_ID] ?: MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
-            cachedGatewayModelsJson = p[Keys.CACHED_GATEWAY_MODELS_JSON] ?: "",
+            selectedCloudProfileId = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
+            selectedOcrProfileId = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
+            cachedGatewayModelsJson = "",
             gatewayBaseUrl = migratedUrl,
-            customGroqApiKey = p[Keys.CUSTOM_GROQ_API_KEY] ?: "",
             defaultQuestionLanguage = p[Keys.DEFAULT_QUESTION_LANGUAGE] ?: "AR",
             defaultNumeralStyle = p[Keys.DEFAULT_NUMERAL_STYLE] ?: "WESTERN",
             showAdminFingerprintsOnLogin = p[Keys.SHOW_ADMIN_FINGERPRINTS_ON_LOGIN] ?: true,
@@ -120,34 +118,25 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setDefaultExamDuration(min: Int) = context.moallemDataStore.edit { it[Keys.DEFAULT_EXAM_DURATION] = min }
     suspend fun setPreferredAiMode(mode: String) = context.moallemDataStore.edit { it[Keys.PREFERRED_AI_MODE] = mode }
     suspend fun setAllowCloudAiFallback(allowed: Boolean) = context.moallemDataStore.edit { it[Keys.ALLOW_CLOUD_AI_FALLBACK] = allowed }
-    suspend fun setSelectedGroqModelId(modelId: String) = context.moallemDataStore.edit {
-        it[Keys.SELECTED_GROQ_MODEL_ID] = modelId
-    }
-    suspend fun setSelectedOcrModelId(modelId: String) = context.moallemDataStore.edit {
-        it[Keys.SELECTED_OCR_MODEL_ID] = modelId
-    }
-    suspend fun setCachedGatewayModelsJson(rawJson: String) = context.moallemDataStore.edit {
-        it[Keys.CACHED_GATEWAY_MODELS_JSON] = rawJson
-    }
     suspend fun setGatewayBaseUrl(url: String) = context.moallemDataStore.edit {
         it[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.normalizeBaseUrl(url)
-    }
-    suspend fun setCustomGroqApiKey(apiKey: String) = context.moallemDataStore.edit {
-        it[Keys.CUSTOM_GROQ_API_KEY] = apiKey.trim()
     }
     suspend fun recordImageCompressionSavings(savedBytes: Long) = context.moallemDataStore.edit {
         it[Keys.SAVED_IMAGE_BYTES_TOTAL] = (it[Keys.SAVED_IMAGE_BYTES_TOTAL] ?: 0L) + savedBytes.coerceAtLeast(0L)
         it[Keys.COMPRESSED_IMAGES_COUNT] = (it[Keys.COMPRESSED_IMAGES_COUNT] ?: 0) + 1
     }
-    suspend fun ensureGptOssDefaultMigrated() {
+    suspend fun ensureCloudflareProxyMigrated() {
         context.moallemDataStore.edit { prefs ->
-            if (prefs[Keys.MIGRATED_GPT_OSS_DEFAULT] != true) {
-                prefs[Keys.SELECTED_GROQ_MODEL_ID] = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID
+            if (prefs[Keys.MIGRATED_CLOUDFLARE_PROXY] != true) {
+                prefs[Keys.SELECTED_CLOUD_PROFILE_ID] = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID
+                prefs[Keys.SELECTED_OCR_PROFILE_ID] = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID
                 prefs[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.BASE_URL
-                prefs[Keys.MIGRATED_GPT_OSS_DEFAULT] = true
+                prefs.remove(Keys.LEGACY_CUSTOM_KEY)
+                prefs.remove(Keys.CACHED_GATEWAY_MODELS_JSON)
+                prefs[Keys.MIGRATED_CLOUDFLARE_PROXY] = true
             } else {
                 val existingUrl = prefs[Keys.GATEWAY_BASE_URL].orEmpty()
-                if (existingUrl.contains("ghifaramamo.workers.dev", ignoreCase = true)) {
+                if (existingUrl.isBlank() || existingUrl.contains("api.groq.com", ignoreCase = true)) {
                     prefs[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.BASE_URL
                 }
             }

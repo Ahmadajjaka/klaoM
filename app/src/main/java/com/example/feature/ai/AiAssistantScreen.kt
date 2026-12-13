@@ -58,7 +58,8 @@ fun AiAssistantScreen(
     val profile by viewModel.activeProfile.collectAsStateWithLifecycle()
     val activeLocalModel by viewModel.activeLocalModel.collectAsStateWithLifecycle()
     val gatewayHealth by viewModel.gatewayHealth.collectAsStateWithLifecycle()
-    val gatewayModels by viewModel.gatewayModels.collectAsStateWithLifecycle()
+    val isAiBlocked by viewModel.isAiBlockedForCurrentUser.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
 
     val ext = LocalMoallemColors.current
     val context = LocalContext.current
@@ -68,10 +69,6 @@ fun AiAssistantScreen(
     var isListening by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var editingMessage by remember { mutableStateOf<AiMessageEntity?>(null) }
-
-    val activeGroqModel = remember(gatewayModels, prefs.selectedGroqModelId) {
-        gatewayModels.firstOrNull { it.id == prefs.selectedGroqModelId }
-    }
 
     val quickTasks = listOf(
         Triple("LESSON_PREP", tr("تحضير درس", "Lesson Prep") to tr("خطة شاملة", "Full Plan"), Icons.Filled.MenuBook),
@@ -118,11 +115,11 @@ fun AiAssistantScreen(
             actions = {
                 IconButton(
                     onClick = onOpenGroqModels,
-                    modifier = Modifier.testTag("ai_open_groq_models_button"),
+                    modifier = Modifier.testTag("ai_open_server_status_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Tune,
-                        contentDescription = tr("مركز نماذج Groq", "Groq Model Center"),
+                        contentDescription = tr("حالة خادم الذكاء السحابي", "Cloud AI Server Status"),
                         tint = Color.White,
                     )
                 }
@@ -138,7 +135,7 @@ fun AiAssistantScreen(
             },
         )
 
-        // Compact Groq API + Active Model Bar (Tappable to switch model without restart)
+        // Compact Cloud AI Server Status Bar
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -165,6 +162,7 @@ fun AiAssistantScreen(
                             .clip(CircleShape)
                             .background(
                                 when {
+                                    isAiBlocked -> MaterialTheme.colorScheme.error
                                     activeLocalModel != null -> ext.gold
                                     isOnline -> ext.success
                                     else -> MaterialTheme.colorScheme.error
@@ -173,8 +171,9 @@ fun AiAssistantScreen(
                     )
                     Text(
                         text = when {
+                            isAiBlocked -> tr("الذكاء الاصطناعي موقوف لهذا الحساب", "AI Disabled for Account")
                             activeLocalModel != null -> tr("محلي: ${activeLocalModel!!.name}", "Local: ${activeLocalModel!!.name}")
-                            else -> "Groq AI • ${activeGroqModel?.displayName ?: prefs.selectedGroqModelId}"
+                            else -> tr("خادم مُعلِّم الذكي السحابي", "Moallem Smart Cloud AI")
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
@@ -184,9 +183,21 @@ fun AiAssistantScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     StatusBadge(
-                        text = if (gatewayHealth?.isConnected == true) tr("متصل", "Online") else tr("تبديل النموذج", "Models"),
-                        containerColor = if (gatewayHealth?.isConnected == true) ext.successContainer else ext.goldContainer,
-                        contentColor = if (gatewayHealth?.isConnected == true) ext.success else ext.onGoldContainer,
+                        text = when {
+                            isAiBlocked -> tr("موقوف", "Blocked")
+                            gatewayHealth?.isConnected == true -> tr("متصل", "Online")
+                            else -> tr("فحص الخادم", "Server")
+                        },
+                        containerColor = when {
+                            isAiBlocked -> MaterialTheme.colorScheme.errorContainer
+                            gatewayHealth?.isConnected == true -> ext.successContainer
+                            else -> ext.goldContainer
+                        },
+                        contentColor = when {
+                            isAiBlocked -> MaterialTheme.colorScheme.error
+                            gatewayHealth?.isConnected == true -> ext.success
+                            else -> ext.onGoldContainer
+                        },
                     )
                     Icon(
                         imageVector = Icons.Outlined.Downloading,
@@ -198,6 +209,13 @@ fun AiAssistantScreen(
                     )
                 }
             }
+        }
+
+        if (isAiBlocked) {
+            AiBlockedBanner(
+                supportContact = aiConfig.effectiveWhatsAppContact(),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
         }
 
         // Chat Conversation Area (Warm Ivory & Soft Sky-Blue Bubbles matching Reference Image 2)
@@ -220,7 +238,9 @@ fun AiAssistantScreen(
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { viewModel.sendAiPrompt(selectedCategory, suggestion) },
+                                    .clickable(enabled = !isAiBlocked) {
+                                        viewModel.sendAiPrompt(selectedCategory, suggestion)
+                                    },
                                 shape = RoundedCornerShape(16.dp),
                                 color = ext.aiBubble,
                                 border = BorderStroke(1.dp, ext.academicBlue.copy(alpha = 0.2f)),
@@ -346,7 +366,7 @@ fun AiAssistantScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                Text(tr("جارٍ الإعداد عبر Groq AI...", "Thinking via Groq AI..."))
+                                Text(tr("جارٍ الإعداد عبر الذكاء الاصطناعي...", "Preparing response..."))
                             }
                         }
                     }
@@ -371,19 +391,14 @@ fun AiAssistantScreen(
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(s.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { viewModel.regenerateLastAiResponse(selectedCategory) }) {
+                                    Button(
+                                        onClick = { viewModel.regenerateLastAiResponse(selectedCategory) },
+                                        enabled = !isAiBlocked,
+                                    ) {
                                         Text(tr("إعادة المحاولة", "Retry"))
                                     }
-                                    if (!s.suggestedModelId.isNullOrBlank()) {
-                                        OutlinedButton(onClick = {
-                                            viewModel.selectGroqModel(s.suggestedModelId)
-                                        }) {
-                                            Text(tr("تجربة ${s.suggestedModelId}", "Switch to ${s.suggestedModelId}"))
-                                        }
-                                    } else {
-                                        OutlinedButton(onClick = onOpenGroqModels) {
-                                            Text(tr("فحص الخادم", "Check Gateway"))
-                                        }
+                                    OutlinedButton(onClick = onOpenGroqModels) {
+                                        Text(tr("فحص الخادم", "Check Server"))
                                     }
                                 }
                             }
@@ -458,7 +473,7 @@ fun AiAssistantScreen(
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = tr("ماسح الكتب OCR", "Groq OCR Scanner"), tint = DeepNavy)
+                    Icon(Icons.Filled.Add, contentDescription = tr("ماسح الكتب OCR", "Smart OCR Scanner"), tint = DeepNavy)
                 }
                 IconButton(
                     onClick = {
@@ -474,6 +489,7 @@ fun AiAssistantScreen(
                             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
+                    enabled = !isAiBlocked,
                     modifier = Modifier.size(36.dp).testTag("ai_voice_mic_button"),
                 ) {
                     Icon(
@@ -486,13 +502,21 @@ fun AiAssistantScreen(
                 TextField(
                     value = promptText,
                     onValueChange = { promptText = it },
-                    placeholder = { Text(tr("اكتب سؤالك هنا...", "Type your question here...")) },
+                    enabled = !isAiBlocked,
+                    placeholder = {
+                        Text(
+                            if (isAiBlocked) tr("الذكاء موقوف لهذا الحساب", "AI disabled for account")
+                            else tr("اكتب سؤالك هنا...", "Type your question here...")
+                        )
+                    },
                     maxLines = 3,
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -507,11 +531,11 @@ fun AiAssistantScreen(
                             viewModel.sendAiPrompt(selectedCategory, toSend)
                         }
                     },
-                    enabled = promptText.isNotBlank() && streamState !is AiStreamState.Loading && streamState !is AiStreamState.Streaming,
+                    enabled = !isAiBlocked && promptText.isNotBlank() && streamState !is AiStreamState.Loading && streamState !is AiStreamState.Streaming,
                     modifier = Modifier
                         .size(42.dp)
                         .clip(CircleShape)
-                        .background(ChampagneGold)
+                        .background(if (isAiBlocked) MaterialTheme.colorScheme.surfaceVariant else ChampagneGold)
                         .testTag("ai_send_button"),
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = tr("إرسال", "Send"), tint = DeepNavy)

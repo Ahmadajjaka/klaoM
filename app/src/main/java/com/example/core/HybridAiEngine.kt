@@ -222,11 +222,11 @@ class HybridAiEngine(
 
         val tier = when {
             totalRamGb >= 8.0 && freeStorageGb >= 4.0 && abi.contains("arm64") ->
-                "متوافق مع النماذج المحلية + Groq Cloud API (فائق السرعة)"
+                "متوافق مع النماذج المحلية + خادم مُعلِّم الذكي السحابي"
             totalRamGb >= 4.0 && freeStorageGb >= 2.0 ->
-                "متوافق مع القوالب المحلية + Groq API المباشر"
+                "متوافق مع القوالب المحلية + خادم مُعلِّم الذكي"
             else ->
-                "يُوصى بمحرك Groq API السريع + القوالب المحلية"
+                "يُوصى بخادم مُعلِّم الذكي السحابي + القوالب المحلية"
         }
 
         return DeviceAiReadiness(
@@ -272,14 +272,14 @@ class HybridAiEngine(
                     return@flow
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Local LLM failed; evaluating Groq API: ${e.message}")
+                Log.w(TAG, "Local LLM failed; evaluating Cloud Server: ${e.message}")
                 if (offlineOnly || !allowCloudFallback || !gatewayClient.isNetworkAvailable()) {
                     throw e
                 }
             }
         }
 
-        // 2. GROQ CLOUD API (100% Groq — Zero Gemini)
+        // 2. CLOUDFLARE SMART AI SERVER
         if (offlineOnly || !allowCloudFallback) {
             emit(buildHonestOfflineTemplate(taskCategory, userPrompt))
             return@flow
@@ -378,14 +378,14 @@ class HybridAiEngine(
                     return parseExamJson(extracted, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Local LLM exam generation failed; checking Groq API: ${e.message}")
+                Log.w(TAG, "Local LLM exam generation failed; checking Cloud Server: ${e.message}")
                 if (offlineOnly || !allowCloudFallback || !gatewayClient.isNetworkAvailable()) {
                     throw e
                 }
             }
         }
 
-        // 2. GROQ CLOUD API
+        // 2. CLOUDFLARE SMART AI SERVER
         if (offlineOnly || !allowCloudFallback) {
             throw IllegalStateException(
                 "الوضع المحلي فقط مفعّل ولا يوجد نموذج محلي نشط. فعّل الذكاء السحابي أو ابنِ الامتحان من بنك الأسئلة."
@@ -403,7 +403,7 @@ class HybridAiEngine(
             responseFormatJson = true,
         )
         val jsonObj = extractJsonObject(rawReply)
-            ?: throw IllegalStateException("أعاد خادم Groq نصاً غير قابل للقراءة كـ JSON عند توليد الامتحان.")
+            ?: throw IllegalStateException("أعاد خادم التطبيق نصاً غير قابل للقراءة كـ JSON عند توليد الامتحان.")
         return parseExamJson(jsonObj, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
     }
 
@@ -492,7 +492,7 @@ class HybridAiEngine(
         val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
         val chosenChat = chatModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
 
-        // PASS 1: Faithful Groq Vision Transcription (OCR only, no guessing)
+        // PASS 1: Faithful Cloud Vision Transcription (OCR only, no guessing)
         val ocrPrompt = """
             أنت محرك OCR دقيق مخصص لقراءة أوراق إجابات الطلاب (مطبوعة أو بخط اليد) للامتحان: «$examTitle».
             استخرج جميع إجابات الطالب حرفياً مع أرقام الأسئلة كما تظهر في الورقة.
@@ -582,7 +582,7 @@ class HybridAiEngine(
         val start = System.currentTimeMillis()
         val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
         val ocrPrompt = """
-            أنت محرك OCR احترافي فائق الدقة للمناهج والكتب والمستندات التعليمية (Groq Vision OCR).
+            أنت محرك OCR احترافي فائق الدقة للمناهج والكتب والمستندات التعليمية (Smart Vision OCR).
             نوع المستند المطلوب مسحه: $scanModeLabel
 
             التعليمات الصارمة:
@@ -621,7 +621,7 @@ class HybridAiEngine(
             if (!sampleText.isNullOrBlank()) {
                 appendLine(sampleText.trim())
             }
-            if (sampleBitmaps.isNotEmpty() && gatewayClient.isNetworkAvailable() && gatewayClient.hasConfiguredApiKey()) {
+            if (sampleBitmaps.isNotEmpty() && gatewayClient.isNetworkAvailable()) {
                 usedVision = true
                 val ocrPrompt = """
                     افحص صورة نموذج الامتحان المرفقة واستخرج ما يلي بدقة تامة:
@@ -668,7 +668,7 @@ class HybridAiEngine(
         """.trimIndent()
 
         val analyzedJson = try {
-            if (gatewayClient.isNetworkAvailable() && gatewayClient.hasConfiguredApiKey()) {
+            if (gatewayClient.isNetworkAvailable()) {
                 val (reply, _) = gatewayClient.chat(
                     modelId = chosenChat,
                     messages = listOf(
@@ -682,7 +682,7 @@ class HybridAiEngine(
                 extractJsonObject(reply)
             } else null
         } catch (e: Exception) {
-            Log.w(TAG, "Groq template structuring failed, falling back to local heuristic: ${e.message}")
+            Log.w(TAG, "Cloud template structuring failed, falling back to local heuristic: ${e.message}")
             null
         }
 
@@ -778,7 +778,7 @@ class HybridAiEngine(
             responseFormatJson = true,
         )
         val root = extractJsonObject(reply)
-            ?: throw IllegalStateException("أعاد نموذج Groq تنسيقاً غير صالح لأسئلة الصفحة $pageNumber.")
+            ?: throw IllegalStateException("أعاد الخادم السحابي تنسيقاً غير صالح لأسئلة الصفحة $pageNumber.")
 
         val arr = root.optJSONArray("questions") ?: JSONArray()
         val parsed = (0 until arr.length()).mapNotNull { idx ->
@@ -896,7 +896,7 @@ class HybridAiEngine(
             5) الواجب المنزلي (5 دقائق):
                - تعيين تمارين متدرجة من الكتاب المعتمد.
 
-            عند توفر الإنترنت وضبط GROQ_API_KEY، يعمل المحرك مباشرة عبر Groq API.
+            عند توفر الإنترنت، يعمل المحرك مباشرة عبر خادم مُعلِّم الذكي السحابي.
         """.trimIndent()
     }
 

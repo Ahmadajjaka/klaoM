@@ -53,7 +53,7 @@ service cloud.firestore {
                'chatRequiresPro', 'examGenRequiresPro', 'bookExtractorRequiresPro',
                'ocrGradingRequiresPro', 'templateCloneRequiresPro',
                'subscriptionPrice', 'currencyCode', 'billingPeriodLabel',
-               'paymentInstructions', 'supportContact',
+               'paymentInstructions', 'supportContact', 'aiServerUrl',
                'freeUsageLimit', 'proUsageLimit', 'updatedByEmail', 'updatedAt'
              ]) &&
              data.chatEnabled is bool &&
@@ -72,6 +72,12 @@ service cloud.firestore {
              data.billingPeriodLabel is string && data.billingPeriodLabel.size() >= 1 && data.billingPeriodLabel.size() <= 40 &&
              data.paymentInstructions is string && data.paymentInstructions.size() <= 1000 &&
              data.supportContact is string && data.supportContact.size() <= 120 &&
+             (!('aiServerUrl' in data) || (
+               data.aiServerUrl is string &&
+               data.aiServerUrl.size() >= 8 &&
+               data.aiServerUrl.size() <= 300 &&
+               data.aiServerUrl.matches('^https://.*')
+             )) &&
              data.freeUsageLimit is int && data.freeUsageLimit >= 0 && data.freeUsageLimit <= 100000 &&
              data.proUsageLimit is int && data.proUsageLimit >= 0 && data.proUsageLimit <= 1000000 &&
              data.updatedByEmail is string && data.updatedByEmail.size() <= 160 &&
@@ -86,7 +92,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'userId', 'email', 'displayName', 'tier',
-               'usageCount', 'bonusCredits', 'aiBlocked',
+               'usageCount', 'bonusCredits', 'aiBlocked', 'accountBanned',
                'upgradeStatus', 'upgradeNote', 'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.userId) &&
@@ -96,6 +102,7 @@ service cloud.firestore {
              data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 10000000 &&
              data.bonusCredits is int && data.bonusCredits >= 0 && data.bonusCredits <= 10000000 &&
              data.aiBlocked is bool &&
+             (!('accountBanned' in data) || data.accountBanned is bool) &&
              data.upgradeStatus in ['NONE', 'PENDING', 'APPROVED', 'REJECTED'] &&
              data.upgradeNote is string && data.upgradeNote.size() <= 500 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -115,7 +122,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      // Create: User initializes their own record strictly as FREE with 0 usage and no escalation
+      // Create: User initializes their own record strictly as FREE with 0 usage, unblocked/unbanned, and no escalation
       allow create: if isSignedIn() &&
                        isValidId(userId) &&
                        isOwner(userId) &&
@@ -125,10 +132,11 @@ service cloud.firestore {
                        incoming().usageCount == 0 &&
                        incoming().bonusCredits == 0 &&
                        incoming().aiBlocked == false &&
+                       (!('accountBanned' in incoming()) || incoming().accountBanned == false) &&
                        incoming().upgradeStatus == 'NONE';
 
-      // Update: Admin has full control over tier/credits/status; Owner can only sync identity,
-      // increment usage by +1, or submit a PENDING upgrade request without escalating tier/credits.
+      // Update: Admin has full control over tier/credits/aiBlocked/accountBanned/status;
+      // Owner can only sync identity, increment usage by +1 (unless blocked/banned), or submit PENDING upgrade.
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
                        isValidUserEntitlement(incoming()) &&
@@ -138,19 +146,25 @@ service cloud.firestore {
                            isAdmin() &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'email', 'displayName', 'tier', 'usageCount', 'bonusCredits',
-                             'aiBlocked', 'upgradeStatus', 'upgradeNote', 'updatedAt'
+                             'aiBlocked', 'accountBanned', 'upgradeStatus', 'upgradeNote', 'updatedAt'
                            ])
                          ) || (
                            isOwner(userId) &&
                            (
-                             incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']) ||
+                             (
+                               incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']) &&
+                               incoming().diff(existing()).affectedKeys().hasAny(['email', 'displayName'])
+                             ) ||
                              (
                                incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
-                               incoming().usageCount == existing().usageCount + 1
+                               incoming().usageCount == existing().usageCount + 1 &&
+                               existing().aiBlocked == false &&
+                               (!('accountBanned' in existing()) || existing().accountBanned == false)
                              ) ||
                              (
                                incoming().diff(existing()).affectedKeys().hasOnly(['upgradeStatus', 'upgradeNote', 'updatedAt']) &&
-                               incoming().upgradeStatus == 'PENDING'
+                               incoming().upgradeStatus == 'PENDING' &&
+                               (!('accountBanned' in existing()) || existing().accountBanned == false)
                              )
                            )
                          )

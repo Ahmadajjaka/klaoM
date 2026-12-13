@@ -156,14 +156,14 @@ fun ToolsHubScreen(
         }
         add(
             MoreMenuItemSpec(
-                route = MoallemRoutes.GROQ_MODELS,
-                titleAr = "مركز نماذج Groq AI (GROQ_API_KEY)",
-                titleEn = "Groq AI Model Center",
-                icon = Icons.Outlined.Tune,
+                route = MoallemRoutes.CLOUD_SERVER,
+                titleAr = "حالة خادم الذكاء السحابي",
+                titleEn = "Cloud AI Server Status",
+                icon = Icons.Outlined.CloudDone,
                 iconTint = ext.gold,
-                badge = "Groq AI",
-                subtitle = tr("اتصال مباشر بـ Groq API • اختيار وتجربة النماذج", "Direct Groq API • Model selection & testing"),
-                tag = "more_groq_models",
+                badge = tr("متصل", "Server"),
+                subtitle = tr("فحص اتصال خادم التطبيق والجاهزية بدون مفاتيح", "Check cloud server connection & readiness"),
+                tag = "more_cloud_server_status",
             )
         )
         add(

@@ -39,6 +39,8 @@ fun TemplateLibraryTab(
 ) {
     val templates by viewModel.examTemplates.collectAsStateWithLifecycle()
     val learnState by viewModel.templateLearnState.collectAsStateWithLifecycle()
+    val isAiBlocked by viewModel.isAiBlockedForCurrentUser.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val ext = LocalMoallemColors.current
 
@@ -81,6 +83,11 @@ fun TemplateLibraryTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isAiBlocked) {
+            item {
+                AiBlockedBanner(supportContact = aiConfig.effectiveWhatsAppContact())
+            }
+        }
         // 1. AI Template Learning Upload Card
         item {
             Card(
@@ -128,6 +135,7 @@ fun TemplateLibraryTab(
                                     ),
                                 )
                             },
+                            enabled = !isAiBlocked,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -141,6 +149,7 @@ fun TemplateLibraryTab(
                             onClick = {
                                 imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
+                            enabled = !isAiBlocked,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -158,6 +167,7 @@ fun TemplateLibraryTab(
                     ) {
                         OutlinedButton(
                             onClick = { openCamera() },
+                            enabled = !isAiBlocked,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -169,6 +179,7 @@ fun TemplateLibraryTab(
                         }
                         OutlinedButton(
                             onClick = { showPasteDialog = true },
+                            enabled = !isAiBlocked,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)

@@ -57,6 +57,8 @@ fun GroqOcrScannerScreen(
     val ocrState by viewModel.documentOcrState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val profile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val isAiBlocked by viewModel.isAiBlockedForCurrentUser.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val ext = LocalMoallemColors.current
     @Suppress("DEPRECATION")
@@ -149,8 +151,8 @@ fun GroqOcrScannerScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         MoallemTopBar(
-            title = tr("ماسح الكتب والمستندات OCR", "Groq Vision OCR Scanner"),
-            subtitle = tr("النموذج النشط: ${prefs.selectedOcrModelId}", "Model: ${prefs.selectedOcrModelId}"),
+            title = tr("ماسح الكتب والمستندات OCR", "Smart Vision OCR Scanner"),
+            subtitle = tr("مسح ذكي فوري وضغط تلقائي WebP", "Smart OCR & WebP Zero-Space Compression"),
             onBack = onBack,
         )
 
@@ -159,6 +161,11 @@ fun GroqOcrScannerScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (isAiBlocked) {
+                item {
+                    AiBlockedBanner(supportContact = aiConfig.effectiveWhatsAppContact())
+                }
+            }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -181,8 +188,8 @@ fun GroqOcrScannerScreen(
                         }
                         Text(
                             text = tr(
-                                "محرك Groq Vision الحصري • ضغط تلقائي WebP لحفظ الصور دون استهلاك مساحة الجهاز وتحويل المناهج إلى نصوص قابلة للتعديل.",
-                                "Exclusive Groq Vision OCR • Automatic WebP zero-space compression to digitize textbooks and notes.",
+                                "محرك المسح السحابي الذكي • ضغط تلقائي WebP لحفظ الصور دون استهلاك مساحة الجهاز وتحويل المناهج إلى نصوص قابلة للتعديل.",
+                                "Smart Cloud Vision OCR • Automatic WebP zero-space compression to digitize textbooks and notes.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
@@ -317,17 +324,17 @@ fun GroqOcrScannerScreen(
                             }
                             Button(
                                 onClick = { viewModel.runDocumentOcr(processedBitmap!!, selectedMode) },
-                                enabled = ocrState !is DocumentOcrState.Scanning,
-                                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("run_groq_ocr_button"),
+                                enabled = !isAiBlocked && ocrState !is DocumentOcrState.Scanning,
+                                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("run_smart_ocr_button"),
                             ) {
                                 if (ocrState is DocumentOcrState.Scanning) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
                                     Spacer(Modifier.width(8.dp))
-                                    Text(tr("جارٍ استخراج النص عبر Groq OCR...", "Extracting with Groq OCR..."))
+                                    Text(tr("جارٍ استخراج النص عبر المسح الذكي...", "Extracting text with Smart OCR..."))
                                 } else {
                                     Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
-                                    Text(tr("استخراج النص الآن (Groq OCR)", "Extract Text Now (Groq OCR)"))
+                                    Text(tr("استخراج النص الآن (OCR)", "Extract Text Now (OCR)"))
                                 }
                             }
                         }
@@ -366,7 +373,7 @@ fun GroqOcrScannerScreen(
                             if (ocrState is DocumentOcrState.Success) {
                                 val res = (ocrState as DocumentOcrState.Success).result
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    StatusBadge(res.modelUsed, ext.academicBlueContainer, ext.academicBlue)
+                                    StatusBadge(tr("مسح ذكي معتمد", "Smart OCR"), ext.academicBlueContainer, ext.academicBlue)
                                     StatusBadge("${res.latencyMs} ms", ext.successContainer, ext.success)
                                 }
                             }
@@ -420,7 +427,7 @@ fun GroqOcrScannerScreen(
                                                 subject = docSubject,
                                                 curriculum = profile?.defaultCurriculum ?: "المنهاج السوري",
                                                 resourceType = "SUMMARY",
-                                                folderName = "مسح Groq OCR",
+                                                folderName = "مسح الكتب OCR",
                                                 contentText = editedText,
                                                 tagsCsv = "OCR,$docSubject",
                                             )
