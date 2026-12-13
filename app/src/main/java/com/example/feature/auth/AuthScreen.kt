@@ -3,6 +3,7 @@ package com.example.feature.auth
 import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,9 +21,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -225,20 +228,41 @@ fun AuthScreen(
             border = BorderStroke(1.2.dp, ChampagneGold.copy(alpha = 0.65f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(126.dp),
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_editorial_desk_banner),
+                    contentDescription = tr("منصة المعلم العالمية", "International educator desk"),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    DeepNavy.copy(alpha = 0.25f),
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                )
+                            )
+                        )
+                )
+                MoallemBrandEmblem(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .align(Alignment.BottomCenter)
+                        .offset(y = 12.dp),
+                )
+            }
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(CircleShape)
-                        .background(DeepNavy),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MoallemBrandEmblem(modifier = Modifier.size(56.dp))
-                }
 
                 Text(
                     text = "مُعلِّم PRO • MOALLEM AI",
@@ -303,8 +327,8 @@ fun AuthScreen(
                         )
                         Text(
                             text = tr(
-                                "يعمل الذكاء الاصطناعي مباشرة داخل نسخة الـ APK المثبتة عبر Firebase AI Logic بدون مفاتيح أو متصفح.",
-                                "AI works directly inside the installed APK via Firebase AI Logic with no external setup.",
+                                "يعمل الذكاء الاصطناعي حصرياً عبر Groq AI عالي السرعة (GROQ_API_KEY) مباشرة داخل الـ APK المثبت، مع دعم النماذج المحلية دون إنترنت.",
+                                "AI runs exclusively via high-speed Groq API (GROQ_API_KEY) inside the installed APK, with optional offline local models.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,

@@ -11,35 +11,54 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.AnswerKeyExtractState
 import com.example.GradingAiState
 import com.example.MoallemViewModel
+import com.example.R
+import com.example.core.CompressedImageResult
+import com.example.core.DocumentSampleReader
+import com.example.core.ImageStorageOptimizer
 import com.example.core.PrintableDocumentPayload
+import com.example.core.ReferenceAnswerItem
+import com.example.core.SampleSourceKind
+import com.example.database.ExamPaperEntity
 import com.example.database.GradingSessionEntity
 import com.example.designsystem.*
+import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LocalMoallemColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
 
@@ -51,11 +70,14 @@ fun AiGradingScreen(
     val classes by viewModel.classes.collectAsStateWithLifecycle()
     val students by viewModel.allStudents.collectAsStateWithLifecycle()
     val categories by viewModel.allCategories.collectAsStateWithLifecycle()
+    val exams by viewModel.exams.collectAsStateWithLifecycle()
     val sessions by viewModel.gradingSessions.collectAsStateWithLifecycle()
     val aiState by viewModel.gradingAiState.collectAsStateWithLifecycle()
+    val extractKeyState by viewModel.answerKeyExtractState.collectAsStateWithLifecycle()
     val profile by viewModel.activeProfile.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val ext = LocalMoallemColors.current
+    val coroutineScope = rememberCoroutineScope()
 
     var selectedClassId by remember(classes) { mutableStateOf(classes.firstOrNull()?.id ?: 0L) }
     val classStudents = remember(students, selectedClassId) { students.filter { it.classId == selectedClassId } }
@@ -67,9 +89,17 @@ fun AiGradingScreen(
     var answerKey by remember { mutableStateOf("") }
     var allowAlternative by remember { mutableStateOf(true) }
 
+    // Reference Master Exam + Official Solution state
+    var referenceBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var referenceSourceLabel by remember { mutableStateOf("") }
+    var referenceWebpInfo by remember { mutableStateOf<CompressedImageResult?>(null) }
+    var structuredReferenceItems by remember { mutableStateOf<List<ReferenceAnswerItem>>(emptyList()) }
+
+    // Student Paper Sheet state
     var rawBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var processedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var capturedUriStr by remember { mutableStateOf("") }
+    var studentWebpInfo by remember { mutableStateOf<CompressedImageResult?>(null) }
     var highContrastEnabled by remember { mutableStateOf(false) }
     var rotationDegrees by remember { mutableFloatStateOf(0f) }
 
@@ -86,6 +116,21 @@ fun AiGradingScreen(
         processedBitmap = if (!contrast) rotated else enhanceDocumentScan(rotated)
     }
 
+    fun onStudentBitmapLoaded(bmp: Bitmap?, fallbackUriStr: String = "") {
+        rawBitmap = bmp
+        capturedUriStr = fallbackUriStr
+        rotationDegrees = 0f
+        applyEnhancements(bmp, 0f, highContrastEnabled)
+        if (bmp != null) {
+            viewModel.compressAndStoreGradingImage(bmp, prefix = "student_sheet") { res ->
+                studentWebpInfo = res
+                capturedUriStr = res.filePath
+            }
+        } else {
+            studentWebpInfo = null
+        }
+    }
+
     LaunchedEffect(aiState) {
         if (aiState is GradingAiState.Ready) {
             val id = (aiState as GradingAiState.Ready).sessionId
@@ -94,13 +139,76 @@ fun AiGradingScreen(
         }
     }
 
+    LaunchedEffect(extractKeyState) {
+        if (extractKeyState is AnswerKeyExtractState.Ready) {
+            val items = (extractKeyState as AnswerKeyExtractState.Ready).items
+            structuredReferenceItems = items
+            if (items.isNotEmpty()) {
+                answerKey = formatReferenceItemsToAnswerKey(items)
+            }
+            viewModel.resetAnswerKeyExtractState()
+        }
+    }
+
+    // Launchers for Reference Master Exam / Solution Key
+    val refImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val bmp = withContext(Dispatchers.IO) { decodeBitmapFromUri(context, uri) }
+                if (bmp != null) {
+                    referenceBitmaps = listOf(bmp)
+                    referenceSourceLabel = withContext(Dispatchers.IO) {
+                        DocumentSampleReader.resolveDisplayName(context, uri)
+                    }
+                    viewModel.compressAndStoreGradingImage(bmp, prefix = "ref_key") { res ->
+                        referenceWebpInfo = res
+                    }
+                } else {
+                    viewModel.showToast("تعذر قراءة صورة الحل النموذجي")
+                }
+            }
+        }
+    }
+
+    val refDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val sample = runCatching {
+                    withContext(Dispatchers.IO) {
+                        DocumentSampleReader.loadTemplateSample(context, uri)
+                    }
+                }.getOrNull()
+                if (sample == null) {
+                    viewModel.showToast("تعذر قراءة ملف الامتحان المرجعي")
+                    return@launch
+                }
+                referenceSourceLabel = sample.fileName
+                when (sample.kind) {
+                    SampleSourceKind.DOCX, SampleSourceKind.TEXT -> {
+                        referenceBitmaps = emptyList()
+                        referenceWebpInfo = null
+                        answerKey = sample.extractedText
+                        viewModel.showToast("تم استيراد نص الامتحان الرسمي — اضغط «استخراج وهيكلة الحل»")
+                    }
+                    SampleSourceKind.PDF, SampleSourceKind.IMAGE -> {
+                        referenceBitmaps = sample.previewBitmaps
+                        sample.previewBitmaps.firstOrNull()?.let { firstPage ->
+                            viewModel.compressAndStoreGradingImage(firstPage, prefix = "ref_key") { res ->
+                                referenceWebpInfo = res
+                            }
+                        }
+                        viewModel.showToast("تم تحميل ${sample.previewBitmaps.size} صفحة من المرجع — اضغط «استخراج وهيكلة الحل»")
+                    }
+                }
+            }
+        }
+    }
+
+    // Launchers for Student Paper Sheet
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok && pendingCameraUri != null) {
             val bmp = decodeBitmapFromUri(context, pendingCameraUri!!)
-            rawBitmap = bmp
-            capturedUriStr = pendingCameraUri.toString()
-            rotationDegrees = 0f
-            applyEnhancements(bmp, 0f, highContrastEnabled)
+            onStudentBitmapLoaded(bmp, pendingCameraUri.toString())
         }
     }
 
@@ -118,10 +226,7 @@ fun AiGradingScreen(
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val bmp = decodeBitmapFromUri(context, uri)
-            rawBitmap = bmp
-            capturedUriStr = uri.toString()
-            rotationDegrees = 0f
-            applyEnhancements(bmp, 0f, highContrastEnabled)
+            onStudentBitmapLoaded(bmp, uri.toString())
         }
     }
 
@@ -129,10 +234,7 @@ fun AiGradingScreen(
         if (uri != null) {
             val bmp = renderFirstPdfPageToBitmap(context, uri)
             if (bmp != null) {
-                rawBitmap = bmp
-                capturedUriStr = uri.toString()
-                rotationDegrees = 0f
-                applyEnhancements(bmp, 0f, highContrastEnabled)
+                onStudentBitmapLoaded(bmp, uri.toString())
             } else {
                 viewModel.showToast("تعذر قراءة ملف PDF المحدد")
             }
@@ -142,8 +244,8 @@ fun AiGradingScreen(
     Scaffold(
         topBar = {
             MoallemTopBar(
-                title = tr("التصحيح الذكي للأوراق (AI Grading)", "AI Paper Grading"),
-                subtitle = tr("مراجعة بشرية إلزامية • درجة ثقة • ترحيل للعلامات", "Mandatory Teacher Approval"),
+                title = tr("التصحيح الذكي ومقارنة الحل الرسمي", "AI Comparison Grading"),
+                subtitle = tr("مقارنة ورقة الطالب مع الامتحان والحل النموذجي • Groq Vision + WebP", "Master Key Comparison • Groq Vision + WebP"),
                 onBack = onBack,
             )
         },
@@ -163,7 +265,7 @@ fun AiGradingScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 TextButton(onClick = { reviewingSession = null }) {
-                    Text(tr("← العودة إلى التصحيح الذكي", "← Back to AI Grading"))
+                    Text(tr("← العودة إلى استوديو التصحيح", "← Back to Grading Studio"))
                 }
 
                 // Mandatory Human Review Banner
@@ -171,12 +273,16 @@ fun AiGradingScreen(
                     color = ext.warningContainer,
                     shape = MaterialTheme.shapes.medium,
                 ) {
-                    Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Icon(Icons.Outlined.VerifiedUser, contentDescription = null, tint = ext.warning)
                         Text(
                             text = tr(
-                                "ضابط المراجعة الإلزامية: دقة OCR لا تصل 100% دائماً للخط اليدوي. راجع النص المستخرج وعدّل الدرجة قبل الاعتماد النهائي.",
-                                "Mandatory Review: OCR is never guaranteed 100% accurate. Verify extracted text and approve score manually."
+                                "ضابط المراجعة الإلزامية: قارن إجابة الطالب المستخرجة بالحل النموذجي الرسمي وعدّل الدرجة قبل الاعتماد.",
+                                "Mandatory Review: Compare extracted student answers against the official key and confirm final score.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -202,18 +308,26 @@ fun AiGradingScreen(
                 OutlinedTextField(
                     value = editedText,
                     onValueChange = { editedText = it },
-                    label = { Text(tr("النص المستخرج (قابل للتعديل من المدرس)", "Extracted OCR Text (Editable)")) },
+                    label = { Text(tr("النص المستخرج من ورقة الطالب (قابل للتعديل)", "Extracted Student OCR Text (Editable)")) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 )
 
                 if (session.missingAnswers.isNotBlank()) {
-                    Text(tr("الإجابات الناقصة: ${session.missingAnswers}", "Missing Answers: ${session.missingAnswers}"), style = MaterialTheme.typography.bodySmall, color = ext.warning)
+                    Text(
+                        tr("الإجابات الناقصة: ${session.missingAnswers}", "Missing Answers: ${session.missingAnswers}"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.warning,
+                    )
                 }
                 if (session.errorHighlights.isNotBlank()) {
-                    Text(tr("مواضع الأخطاء: ${session.errorHighlights}", "Error Highlights: ${session.errorHighlights}"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        tr("مواضع الأخطاء: ${session.errorHighlights}", "Error Highlights: ${session.errorHighlights}"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
 
-                // Per-question breakdown cards
+                // Side-by-Side Comparison Per-Question Breakdown Cards
                 val breakdown = remember(session.breakdownJson) {
                     try {
                         val arr = JSONArray(session.breakdownJson)
@@ -223,20 +337,87 @@ fun AiGradingScreen(
                     }
                 }
                 if (breakdown.isNotEmpty()) {
-                    SectionHeader(title = tr("تفصيل العلامة لكل سؤال", "Per-Question Breakdown"))
+                    SectionHeader(title = tr("مقارنة إجابة الطالب بالحل الرسمي لكل سؤال", "Question-by-Question Official Comparison"))
                     breakdown.forEach { item ->
+                        val status = item.optString("matchStatus", "PARTIAL").uppercase()
+                        val officialAns = item.optString("officialAnswerSummary", "")
+                        val (statusLabel, statusBg, statusFg) = when (status) {
+                            "CORRECT" -> Triple(tr("مطابق 100%", "Exact Match"), ext.successContainer, ext.success)
+                            "INCORRECT" -> Triple(tr("غير مطابق", "Incorrect"), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error)
+                            "MISSING" -> Triple(tr("إجابة مفقودة", "Missing"), MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                            else -> Triple(tr("صحيح جزئياً", "Partial"), ext.goldContainer, ext.onGoldContainer)
+                        }
+
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             border = BorderStroke(1.dp, ext.cardBorder),
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("سؤال ${item.optInt("questionNumber")}", fontWeight = FontWeight.Bold)
-                                    Text("${item.optDouble("suggestedPoints")} / ${item.optDouble("maxPoints")} (${item.optInt("confidencePercent")}%)")
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "سؤال ${item.optInt("questionNumber")}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        StatusBadge(statusLabel, statusBg, statusFg)
+                                        Text(
+                                            text = "${item.optDouble("suggestedPoints")} / ${item.optDouble("maxPoints")}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
-                                Text(item.optString("extractedAnswer"), style = MaterialTheme.typography.bodySmall)
-                                Text(item.optString("feedback"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                                if (officialAns.isNotBlank()) {
+                                    Surface(
+                                        color = ext.academicBlueContainer.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text(
+                                                text = tr("الحل الرسمي المعتمد:", "Official Key:"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ext.academicBlue,
+                                            )
+                                            Text(officialAns, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        Text(
+                                            text = tr("إجابة الطالب المستخرجة:", "Student Answer:"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            item.optString("extractedAnswer").ifBlank { tr("لم يكتب الطالب إجابة", "No answer written") },
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                }
+
+                                val fb = item.optString("feedback")
+                                if (fb.isNotBlank()) {
+                                    Text(
+                                        text = fb,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
@@ -267,7 +448,7 @@ fun AiGradingScreen(
                             viewModel.approveGradingAndPushToGradebook(session, editedText, score, cat)
                             reviewingSession = null
                         },
-                        modifier = Modifier.weight(1.4f).testTag("approve_grading_button"),
+                        modifier = Modifier.weight(1.4f).height(48.dp).testTag("approve_grading_button"),
                     ) {
                         Text(tr("اعتماد العلامة والترحيل", "Approve & Push Grade"))
                     }
@@ -281,7 +462,7 @@ fun AiGradingScreen(
                                     footerText = "تمت المراجعة والاعتماد بواسطة المدرس — مُعلِّم PRO",
                                     bodyText = buildString {
                                         appendLine("الامتحان: ${session.examTitle}")
-                                        appendLine("العلامة النهائية: ${finalScoreStr} / ${session.maxScore}")
+                                        appendLine("العلامة النهائية: $finalScoreStr / ${session.maxScore}")
                                         appendLine("درجة ثقة OCR: ${session.confidencePercent}%")
                                         appendLine("\nالنص المستخرج:\n$editedText")
                                         appendLine("\nمواضع الأخطاء:\n${session.errorHighlights}")
@@ -292,7 +473,7 @@ fun AiGradingScreen(
                             )
                             viewModel.container.exporter.shareFile(pdf, "application/pdf")
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(48.dp),
                     ) { Text(tr("تقرير PDF", "PDF Report")) }
                 }
             }
@@ -305,9 +486,290 @@ fun AiGradingScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Capture Buttons: Camera, Photo Picker, PDF Import
+            // Editorial Photographic Grading Studio Banner
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.65f)),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_grading_studio),
+                        contentDescription = tr("استوديو التصحيح الأكاديمي", "Academic Grading Studio"),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        DeepNavy.copy(alpha = 0.42f),
+                                        DeepNavy.copy(alpha = 0.88f),
+                                    ),
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.CompareArrows, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = tr("التصحيح المقارن بالحل النموذجي الرسمي", "Official Solution Comparison Grading"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ComposeColor.White,
+                            )
+                        }
+                        Text(
+                            text = tr(
+                                "ارفع الامتحان وحلّه الرسمي (صورة / PDF / DOCX / امتحان محفوظ) ثم صوّر ورقة الطالب للمقارنة الدقيقة عبر Groq + ضغط WebP.",
+                                "Load your Master Exam + Official Solution, then scan a student paper for accurate Groq comparison + WebP storage.",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ComposeColor.White.copy(alpha = 0.88f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // STEP 1 CARD: Reference Master Exam + Official Solution Key
+            SectionHeader(title = tr("1) الامتحان الرسمي والحل النموذجي المرجعي", "1) Master Exam & Official Solution Key"))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (exams.isNotEmpty()) {
+                        Text(
+                            text = tr("اختيار سريع من الامتحانات المحفوظة:", "Quick-load from Saved Exams:"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(exams.take(10), key = { it.id }) { exam ->
+                                FilterChip(
+                                    selected = examTitle == exam.title && structuredReferenceItems.isNotEmpty(),
+                                    onClick = {
+                                        examTitle = exam.title
+                                        maxScoreText = exam.totalScore.toString()
+                                        val parsed = buildReferenceItemsFromSavedExam(exam)
+                                        structuredReferenceItems = parsed
+                                        answerKey = if (parsed.isNotEmpty()) {
+                                            formatReferenceItemsToAnswerKey(parsed)
+                                        } else {
+                                            exam.answerKeyJson
+                                        }
+                                        referenceBitmaps = emptyList()
+                                        referenceSourceLabel = exam.title
+                                        viewModel.showToast("تم تحميل الامتحان وحلّه النموذجي (${parsed.size} سؤال)")
+                                    },
+                                    label = { Text(exam.title, maxLines = 1) },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = {
+                                refImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("ref_key_image_button"),
+                        ) {
+                            Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("صورة الحل", "Key Photo"), maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                refDocLauncher.launch(
+                                    arrayOf(
+                                        "application/pdf",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                        "text/plain",
+                                    )
+                                )
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("ref_key_doc_button"),
+                        ) {
+                            Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("PDF / DOCX", "PDF / DOCX"), maxLines = 1)
+                        }
+                    }
+
+                    if (referenceBitmaps.isNotEmpty() || referenceSourceLabel.isNotBlank()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (referenceSourceLabel.isNotBlank()) {
+                                StatusBadge(
+                                    text = tr("المرجع: $referenceSourceLabel", "Ref: $referenceSourceLabel"),
+                                    containerColor = ext.academicBlueContainer,
+                                    contentColor = ext.academicBlue,
+                                )
+                            }
+                            if (referenceBitmaps.isNotEmpty()) {
+                                StatusBadge(
+                                    text = "${referenceBitmaps.size} صفحات",
+                                    containerColor = ext.goldContainer,
+                                    contentColor = ext.onGoldContainer,
+                                )
+                            }
+                            referenceWebpInfo?.let { info ->
+                                StatusBadge(
+                                    text = "WebP ${ImageStorageOptimizer.formatBytesSummary(info.compressedBytes)}",
+                                    containerColor = ext.successContainer,
+                                    contentColor = ext.success,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = examTitle,
+                            onValueChange = { examTitle = it },
+                            label = { Text(tr("عنوان الاختبار", "Exam Title")) },
+                            modifier = Modifier.weight(1.4f),
+                        )
+                        OutlinedTextField(
+                            value = maxScoreText,
+                            onValueChange = { maxScoreText = it.filter { c -> c.isDigit() || c == '.' } },
+                            label = { Text(tr("العلامة العظمى", "Max")) },
+                            modifier = Modifier.weight(0.7f),
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = answerKey,
+                        onValueChange = { answerKey = it },
+                        label = { Text(tr("نص الامتحان والحل النموذجي وسلّم التصحيح", "Master Exam & Official Solution Text")) },
+                        minLines = 3,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth().testTag("grading_answer_key_input"),
+                    )
+
+                    Button(
+                        onClick = {
+                            if (answerKey.isBlank() && referenceBitmaps.isEmpty()) {
+                                viewModel.showToast("ارفع صورة/ملف الحل أو اكتب الإجابات النموذجية أولاً")
+                                return@Button
+                            }
+                            viewModel.extractReferenceAnswerKey(
+                                textInput = answerKey,
+                                bitmaps = referenceBitmaps,
+                                examTitle = examTitle,
+                                maxScore = (maxScoreText.toDoubleOrNull() ?: 20.0).coerceAtLeast(1.0),
+                            )
+                        },
+                        enabled = extractKeyState !is AnswerKeyExtractState.Extracting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("extract_reference_key_button"),
+                    ) {
+                        if (extractKeyState is AnswerKeyExtractState.Extracting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("جارٍ استخراج وهيكلة الحل الرسمي...", "Extracting Official Solution Key..."))
+                        } else {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("استخراج وهيكلة الحل النموذجي بالذكاء (Groq)", "Structure Official Key with Groq"))
+                        }
+                    }
+
+                    if (extractKeyState is AnswerKeyExtractState.Error) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = (extractKeyState as AnswerKeyExtractState.Error).message,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    if (structuredReferenceItems.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = tr("الأسئلة والحلول الرسمية المعتمدة (${structuredReferenceItems.size}):", "Structured Official Items (${structuredReferenceItems.size}):"),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        structuredReferenceItems.forEachIndexed { idx, refItem ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "س${refItem.questionNumber}: ${refItem.questionSummary.ifBlank { tr("سؤال رقمي", "Question") }}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        StatusBadge(
+                                            text = "${refItem.maxPoints} علامة",
+                                            containerColor = ext.goldContainer,
+                                            contentColor = ext.onGoldContainer,
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = refItem.officialAnswer,
+                                        onValueChange = { updatedAns ->
+                                            val updatedList = structuredReferenceItems.toMutableList()
+                                            updatedList[idx] = refItem.copy(officialAnswer = updatedAns)
+                                            structuredReferenceItems = updatedList
+                                            answerKey = formatReferenceItemsToAnswerKey(updatedList)
+                                        },
+                                        label = { Text(tr("الحل الرسمي القابل للتعديل", "Official Answer")) },
+                                        maxLines = 3,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // STEP 2 CARD: Student Answer Sheet Capture (Auto WebP Compressed)
+            SectionHeader(title = tr("2) ورقة إجابة الطالب (ضغط تلقائي WebP)", "2) Student Answer Sheet (Auto WebP)"))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
@@ -321,7 +783,7 @@ fun AiGradingScreen(
                             cameraPermLauncher.launch(Manifest.permission.CAMERA)
                         }
                     },
-                    modifier = Modifier.weight(1f).testTag("grading_camera_btn"),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("grading_camera_btn"),
                 ) {
                     Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -329,7 +791,7 @@ fun AiGradingScreen(
                 }
                 OutlinedButton(
                     onClick = { galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.weight(1f).testTag("grading_gallery_btn"),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("grading_gallery_btn"),
                 ) {
                     Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -337,7 +799,7 @@ fun AiGradingScreen(
                 }
                 OutlinedButton(
                     onClick = { pdfLauncher.launch(arrayOf("application/pdf")) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(48.dp),
                 ) {
                     Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -345,7 +807,6 @@ fun AiGradingScreen(
                 }
             }
 
-            // Image Preview & Enhancement Controls
             if (processedBitmap != null) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -361,17 +822,40 @@ fun AiGradingScreen(
                                 .height(200.dp)
                                 .clip(RoundedCornerShape(10.dp)),
                         )
+                        studentWebpInfo?.let { info ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StatusBadge(
+                                    text = tr(
+                                        "WebP محفوظة: ${ImageStorageOptimizer.formatBytesSummary(info.compressedBytes)}",
+                                        "WebP: ${ImageStorageOptimizer.formatBytesSummary(info.compressedBytes, false)}",
+                                    ),
+                                    containerColor = ext.successContainer,
+                                    contentColor = ext.success,
+                                )
+                                if (info.savedPercent > 0) {
+                                    StatusBadge(
+                                        text = tr("توفير مساحة -${info.savedPercent}%", "Saved -${info.savedPercent}%"),
+                                        containerColor = ext.academicBlueContainer,
+                                        contentColor = ext.academicBlue,
+                                    )
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedButton(
                                 onClick = {
                                     rotationDegrees = (rotationDegrees + 90f) % 360f
                                     applyEnhancements(rawBitmap, rotationDegrees, highContrastEnabled)
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).height(48.dp),
                             ) {
                                 Icon(Icons.Outlined.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(tr("تدوير/تعديل الميل", "Rotate"))
+                                Text(tr("تدوير", "Rotate"))
                             }
                             FilterChip(
                                 selected = highContrastEnabled,
@@ -403,27 +887,22 @@ fun AiGradingScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = examTitle, onValueChange = { examTitle = it }, label = { Text(tr("عنوان الاختبار", "Exam Title")) }, modifier = Modifier.weight(1.4f))
-                OutlinedTextField(value = maxScoreText, onValueChange = { maxScoreText = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text(tr("العلامة العظمى", "Max")) }, modifier = Modifier.weight(0.7f))
-            }
-
-            OutlinedTextField(
-                value = answerKey,
-                onValueChange = { answerKey = it },
-                label = { Text(tr("نموذج الإجابة وسلّم التصحيح المرجعي", "Reference Answer Key & Rubric")) },
-                minLines = 3,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = allowAlternative, onCheckedChange = { allowAlternative = it })
-                Text(tr("دعم الإجابات البديلة الصحيحة (عدم اعتبار اختلاف الصياغة خطأ تلقائياً)", "Accept semantically equivalent alternative phrasings"), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    tr("دعم الإجابات البديلة الصحيحة (عدم اعتبار اختلاف الصياغة خطأ تلقائياً)", "Accept semantically equivalent alternative phrasings"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             if (aiState is GradingAiState.Error) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f), shape = MaterialTheme.shapes.small) {
-                    Text((aiState as GradingAiState.Error).message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        (aiState as GradingAiState.Error).message,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
 
@@ -431,7 +910,7 @@ fun AiGradingScreen(
                 onClick = {
                     val bmp = processedBitmap
                     if (bmp == null) {
-                        viewModel.showToast("صوّر أو استورد ورقة إجابة أولاً")
+                        viewModel.showToast("صوّر أو استورد ورقة إجابة الطالب أولاً")
                         return@Button
                     }
                     viewModel.analyzeAnswerSheet(
@@ -448,17 +927,17 @@ fun AiGradingScreen(
                 enabled = aiState !is GradingAiState.Analyzing,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(52.dp)
                     .testTag("run_ai_grading_button"),
             ) {
                 if (aiState is GradingAiState.Analyzing) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text(tr("جارٍ قراءة الورقة ومطابقتها...", "Reading OCR & Matching Rubric..."))
+                    Text(tr("جارٍ قراءة الورقة ومقارنتها بالحل الرسمي...", "Comparing Student Answers vs Official Key..."))
                 } else {
                     Icon(Icons.Outlined.DocumentScanner, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(tr("تحليل الورقة واقتراح العلامة", "Analyze Paper & Suggest Score"))
+                    Text(tr("مقارنة ورقة الطالب بالحل الرسمي واقتراح الدرجة", "Compare Student Paper & Suggest Score"))
                 }
             }
 
@@ -498,6 +977,50 @@ fun AiGradingScreen(
                 }
             }
         }
+    }
+}
+
+private fun formatReferenceItemsToAnswerKey(items: List<ReferenceAnswerItem>): String {
+    return items.joinToString("\n\n") { item ->
+        buildString {
+            append("س${item.questionNumber} [${item.maxPoints} علامة]")
+            if (item.questionSummary.isNotBlank()) append(": ${item.questionSummary}")
+            appendLine()
+            append("الحل الرسمي: ${item.officialAnswer}")
+            if (item.rubric.isNotBlank()) {
+                appendLine()
+                append("معيار التوزيع: ${item.rubric}")
+            }
+        }
+    }
+}
+
+private fun buildReferenceItemsFromSavedExam(exam: ExamPaperEntity): List<ReferenceAnswerItem> {
+    return try {
+        val qArr = JSONArray(exam.questionsJson)
+        val aArr = runCatching { JSONArray(exam.answerKeyJson) }.getOrNull() ?: JSONArray()
+        val count = maxOf(qArr.length(), aArr.length())
+        (0 until count).mapNotNull { idx ->
+            val qObj = if (idx < qArr.length()) qArr.optJSONObject(idx) else null
+            val aObj = if (idx < aArr.length()) aArr.optJSONObject(idx) else null
+            val qText = qObj?.optString("text").orEmpty().trim()
+            val ans = aObj?.optString("correctAnswer")?.ifBlank { qObj?.optString("correctAnswer").orEmpty() }
+                ?: qObj?.optString("correctAnswer").orEmpty()
+            val rubric = aObj?.optString("rubric")?.ifBlank { qObj?.optString("rubric").orEmpty() }
+                ?: qObj?.optString("rubric").orEmpty()
+            val num = qObj?.optInt("number") ?: aObj?.optInt("number") ?: (idx + 1)
+            val pts = aObj?.optDouble("points") ?: qObj?.optDouble("points") ?: 2.0
+            if (qText.isBlank() && ans.isBlank()) return@mapNotNull null
+            ReferenceAnswerItem(
+                questionNumber = num,
+                questionSummary = qText,
+                officialAnswer = ans,
+                rubric = rubric,
+                maxPoints = pts.coerceAtLeast(0.5),
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
 }
 

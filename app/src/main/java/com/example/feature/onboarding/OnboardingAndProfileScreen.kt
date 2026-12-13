@@ -77,7 +77,7 @@ fun OnboardingScreen(
                 .height(210.dp),
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_hero_academy_1797025252211),
+                painter = painterResource(id = R.drawable.img_editorial_desk_banner),
                 contentDescription = tr("خلفية مُعلِّم PRO", "Moallem PRO Hero"),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -336,7 +336,9 @@ fun TeacherProfileScreen(
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            avatarUri = uri.toString()
+            viewModel.compressAndStoreAvatar(uri) { webpPath ->
+                avatarUri = webpPath
+            }
         }
     }
 

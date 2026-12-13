@@ -57,6 +57,13 @@ sealed interface GradingAiState {
     data class Error(val message: String) : GradingAiState
 }
 
+sealed interface AnswerKeyExtractState {
+    data object Idle : AnswerKeyExtractState
+    data object Extracting : AnswerKeyExtractState
+    data class Ready(val items: List<ReferenceAnswerItem>) : AnswerKeyExtractState
+    data class Error(val message: String) : AnswerKeyExtractState
+}
+
 sealed interface TemplateLearnState {
     data object Idle : TemplateLearnState
     data class Analyzing(val sourceName: String) : TemplateLearnState
@@ -148,6 +155,14 @@ class MoallemViewModel(
             emit(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val adminSyncError: StateFlow<String?> = adminRepo.adminSyncError
+
+    private val _isAdminSaving = MutableStateFlow(false)
+    val isAdminSaving: StateFlow<Boolean> = _isAdminSaving.asStateFlow()
+
+    private val _adminLastSuccessMsg = MutableStateFlow<String?>(null)
+    val adminLastSuccessMsg: StateFlow<String?> = _adminLastSuccessMsg.asStateFlow()
 
     private val _proUpgradeReason = MutableStateFlow<String?>(null)
     val proUpgradeReason: StateFlow<String?> = _proUpgradeReason.asStateFlow()
@@ -272,6 +287,12 @@ class MoallemViewModel(
     private val _templateLearnState = MutableStateFlow<TemplateLearnState>(TemplateLearnState.Idle)
     val templateLearnState: StateFlow<TemplateLearnState> = _templateLearnState.asStateFlow()
 
+    private val _answerKeyExtractState = MutableStateFlow<AnswerKeyExtractState>(AnswerKeyExtractState.Idle)
+    val answerKeyExtractState: StateFlow<AnswerKeyExtractState> = _answerKeyExtractState.asStateFlow()
+
+    private val _mediaFootprintBytes = MutableStateFlow(ImageStorageOptimizer.calculateAppMediaFootprintBytes(container.appContext))
+    val mediaFootprintBytes: StateFlow<Long> = _mediaFootprintBytes.asStateFlow()
+
     private val _bookExtractionState = MutableStateFlow(BookExtractionUiState())
     val bookExtractionState: StateFlow<BookExtractionUiState> = _bookExtractionState.asStateFlow()
 
@@ -319,6 +340,7 @@ class MoallemViewModel(
                 }
             }
             container.mamoGateway.setBaseUrl(initialPrefs.gatewayBaseUrl)
+            container.mamoGateway.setApiKey(initialPrefs.customGroqApiKey)
             val cached = initialPrefs.cachedGatewayModelsJson
             if (cached.isNotBlank()) {
                 runCatching { MamoGatewayProtocol.parseModelsCatalogJson(cached) }
@@ -360,10 +382,27 @@ class MoallemViewModel(
         )
     }
 
+    fun refreshAdminPanelSync() = viewModelScope.launch {
+        Firebase.auth.currentUser?.let { user ->
+            adminRepo.ensureSignedInDocuments(user)
+        }
+        adminRepo.requestRefresh()
+        showToast("تمت إعادة مزامنة بيانات لوحة التحكم")
+    }
+
+    fun clearAdminStatusMessages() {
+        adminRepo.clearSyncError()
+        _adminLastSuccessMsg.value = null
+    }
+
     fun saveAdminAiSettings(config: AiSettingsConfig) = viewModelScope.launch {
+        _isAdminSaving.value = true
+        _adminLastSuccessMsg.value = null
         val res = adminRepo.saveAiSettings(config)
+        _isAdminSaving.value = false
         res.fold(
             onSuccess = {
+                _adminLastSuccessMsg.value = "تم حفظ الميزات والأسعار والحصص ورقم التواصل فوراً ✓"
                 showToast("تم حفظ إعدادات الذكاء والأسعار والحصص على السحابة")
             },
             onFailure = { e ->
@@ -381,6 +420,8 @@ class MoallemViewModel(
         upgradeStatus: String,
         upgradeNote: String,
     ) = viewModelScope.launch {
+        _isAdminSaving.value = true
+        _adminLastSuccessMsg.value = null
         val res = adminRepo.adminUpdateUserEntitlement(
             targetUserId = targetUserId,
             tier = tier,
@@ -390,8 +431,12 @@ class MoallemViewModel(
             upgradeStatus = upgradeStatus,
             upgradeNote = upgradeNote,
         )
+        _isAdminSaving.value = false
         res.fold(
-            onSuccess = { showToast("تم تحديث صلاحيات وحصة المستخدم بنجاح") },
+            onSuccess = {
+                _adminLastSuccessMsg.value = "تم تحديث حالة المستخدم وحصته بنجاح ✓"
+                showToast("تم تحديث صلاحيات وحصة المستخدم بنجاح")
+            },
             onFailure = { e -> showToast("تعذر التحديث: ${e.localizedMessage ?: "خطأ"}") },
         )
     }
@@ -456,12 +501,21 @@ class MoallemViewModel(
         val normalized = MamoGatewayProtocol.normalizeBaseUrl(rawUrl)
         prefsRepo.setGatewayBaseUrl(normalized)
         container.mamoGateway.setBaseUrl(normalized)
-        showToast("تم حفظ عنوان الخادم وفحص الاتصال...")
+        showToast("تم حفظ عنوان خادم Groq وفحص الاتصال...")
+        refreshGatewayStatusAndModels()
+    }
+
+    fun updateCustomGroqApiKey(rawKey: String) = viewModelScope.launch {
+        val cleaned = rawKey.trim()
+        prefsRepo.setCustomGroqApiKey(cleaned)
+        container.mamoGateway.setApiKey(cleaned)
+        showToast(if (cleaned.isBlank()) "تمت العودة إلى مفتاح البناء الافتراضي" else "تم حفظ مفتاح Groq API وجارٍ فحص الاتصال...")
         refreshGatewayStatusAndModels()
     }
 
     fun refreshGatewayStatusAndModels() = viewModelScope.launch {
         container.mamoGateway.setBaseUrl(preferences.value.gatewayBaseUrl)
+        container.mamoGateway.setApiKey(preferences.value.customGroqApiKey)
         _gatewayHealth.value = container.mamoGateway.checkHealth()
         val sync = container.mamoGateway.fetchModels()
         _gatewayModels.value = sync.models
@@ -992,17 +1046,76 @@ class MoallemViewModel(
         showToast("تم حذف الملف التعليمي")
     }
 
+    fun refreshMediaFootprint() {
+        _mediaFootprintBytes.value = ImageStorageOptimizer.calculateAppMediaFootprintBytes(container.appContext)
+    }
+
+    fun clearImageTempCache() = viewModelScope.launch {
+        val freed = withContext(Dispatchers.IO) {
+            ImageStorageOptimizer.clearTempImageCaches(container.appContext)
+        }
+        refreshMediaFootprint()
+        val formatted = ImageStorageOptimizer.formatBytesSummary(freed)
+        showToast("تم تنظيف ملفات الصور المؤقتة (وفّر $formatted)")
+    }
+
+    fun compressAndStoreAvatar(uri: Uri, onStoredPath: (String) -> Unit) = viewModelScope.launch {
+        val res = ImageStorageOptimizer.compressUriToWebpFile(
+            context = container.appContext,
+            uri = uri,
+            subFolder = "avatars",
+            filePrefix = "teacher_avatar",
+            maxDim = 512,
+            quality = 76,
+        )
+        if (res != null) {
+            prefsRepo.recordImageCompressionSavings(res.savedBytes)
+            refreshMediaFootprint()
+            onStoredPath(res.filePath)
+            showToast("تم ضغط الصورة الشخصية بصيغة WebP (${ImageStorageOptimizer.formatBytesSummary(res.compressedBytes)} • توفير ${res.savedPercent}%)")
+        } else {
+            showToast("تعذر معالجة الصورة المحددة")
+        }
+    }
+
+    fun compressAndStoreGradingImage(
+        bitmap: Bitmap,
+        rawSourceBytesHint: Long? = null,
+        prefix: String = "sheet",
+        onReady: (CompressedImageResult) -> Unit,
+    ) = viewModelScope.launch {
+        val res = ImageStorageOptimizer.compressToWebpFile(
+            context = container.appContext,
+            bitmap = bitmap,
+            subFolder = "grading_sheets",
+            filePrefix = prefix,
+            maxDim = 1280,
+            quality = 74,
+            rawSourceBytesHint = rawSourceBytesHint,
+        )
+        prefsRepo.recordImageCompressionSavings(res.savedBytes)
+        refreshMediaFootprint()
+        onReady(res)
+    }
+
     fun saveSignatureBitmap(filesDir: File, bitmap: Bitmap) = viewModelScope.launch {
-        val dir = File(filesDir, "signatures").apply { mkdirs() }
-        val file = File(dir, "teacher_signature_${System.currentTimeMillis()}.png")
-        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val res = ImageStorageOptimizer.compressToWebpFile(
+            context = container.appContext,
+            bitmap = bitmap,
+            subFolder = "signatures",
+            filePrefix = "teacher_signature",
+            maxDim = 900,
+            quality = 80,
+        )
+        prefsRepo.recordImageCompressionSavings(res.savedBytes)
+        refreshMediaFootprint()
         val current = activeProfile.value
         if (current != null) {
-            repo.saveProfile(current.copy(signaturePath = file.absolutePath), setActive = true)
+            repo.saveProfile(current.copy(signaturePath = res.filePath), setActive = true)
         } else {
-            repo.saveProfile(TeacherProfileEntity(fullName = "المعلم", signaturePath = file.absolutePath), setActive = true)
+            repo.saveProfile(TeacherProfileEntity(fullName = "المعلم", signaturePath = res.filePath), setActive = true)
         }
-        showToast("تم حفظ توقيع المدرس للاستخدام في المستندات")
+        showToast("تم حفظ توقيع المدرس بصيغة WebP الخفيفة (${ImageStorageOptimizer.formatBytesSummary(res.compressedBytes)})")
     }
 
     fun addCustomCurriculum(country: String, name: String, stagesCsv: String, subjectsCsv: String) = viewModelScope.launch {
@@ -1256,6 +1369,7 @@ class MoallemViewModel(
                     numeralStyle = numeralStyle,
                     templateBlueprint = template?.blueprintPrompt.orEmpty(),
                     templateHeader = template?.headerStructure.orEmpty(),
+                    templateSampleText = template?.sampleExtractedText.orEmpty(),
                 )
 
                 val qJson = serializeQuestions(result.questions)
@@ -1400,9 +1514,44 @@ class MoallemViewModel(
         showToast("تم تحديث ورقة الامتحان")
     }
 
-    // AI Paper Grading (Human-in-the-loop mandatory)
+    // AI Paper Grading (Reference Exam + Official Solution Comparison + Mandatory Human Review)
     fun resetGradingAiState() {
         _gradingAiState.value = GradingAiState.Idle
+    }
+
+    fun resetAnswerKeyExtractState() {
+        _answerKeyExtractState.value = AnswerKeyExtractState.Idle
+    }
+
+    fun extractReferenceAnswerKey(
+        textInput: String,
+        bitmaps: List<Bitmap>,
+        examTitle: String,
+        maxScore: Double,
+    ) = viewModelScope.launch {
+        _answerKeyExtractState.value = AnswerKeyExtractState.Extracting
+        if (!ensureCloudAiAccessAndConsume(AiFeatureKind.OCR_GRADING) { msg ->
+                _answerKeyExtractState.value = AnswerKeyExtractState.Error(msg)
+            }
+        ) return@launch
+        try {
+            val items = ai.extractReferenceAnswerKey(
+                textInput = textInput,
+                bitmaps = bitmaps,
+                examTitle = examTitle,
+                maxScore = maxScore,
+                ocrModelId = preferences.value.selectedOcrModelId,
+                chatModelId = preferences.value.selectedGroqModelId,
+            )
+            _answerKeyExtractState.value = AnswerKeyExtractState.Ready(items)
+            showToast("تم استخراج وهيكلة ${items.size} سؤالاً مع الحل النموذجي المرجعي")
+        } catch (e: GatewayCallException) {
+            _answerKeyExtractState.value = AnswerKeyExtractState.Error(e.message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _answerKeyExtractState.value = AnswerKeyExtractState.Error(e.localizedMessage ?: "تعذر استخراج الحل النموذجي")
+        }
     }
 
     fun analyzeAnswerSheet(
@@ -1429,12 +1578,15 @@ class MoallemViewModel(
                     maxScore = maxScore,
                     allowAlternativePhrasing = allowAlternativePhrasing,
                     ocrModelId = preferences.value.selectedOcrModelId,
+                    chatModelId = preferences.value.selectedGroqModelId,
                 )
                 val breakdownArr = JSONArray()
                 res.items.forEach { item ->
                     breakdownArr.put(JSONObject().apply {
                         put("questionNumber", item.questionNumber)
                         put("extractedAnswer", item.extractedAnswer)
+                        put("officialAnswerSummary", item.officialAnswerSummary)
+                        put("matchStatus", item.matchStatus)
                         put("suggestedPoints", item.suggestedPoints)
                         put("maxPoints", item.maxPoints)
                         put("confidencePercent", item.confidencePercent)
@@ -1464,7 +1616,7 @@ class MoallemViewModel(
                     )
                 )
                 _gradingAiState.value = GradingAiState.Ready(sessionId)
-                showToast("اكتمل التحليل الذكي — يرجى مراجعة النص واعتماد العلامة يدوياً")
+                showToast("اكتملت مقارنة ورقة الطالب مع الحل النموذجي — راجع النتائج واعتمدها يدوياً")
             } catch (e: GatewayCallException) {
                 Log.w(TAG, "AI paper grading gateway unavailable: ${e.message}")
                 _gradingAiState.value = GradingAiState.Error(e.message)

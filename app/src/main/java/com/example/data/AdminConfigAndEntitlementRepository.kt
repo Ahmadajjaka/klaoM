@@ -1,9 +1,12 @@
 package com.example.data
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.annotation.Keep
 import com.example.R
 import com.example.core.OperationType
+import com.example.core.authStateFlow
 import com.example.core.handleFirestoreError
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -18,16 +21,68 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 const val ADMIN_EMAIL = "bebbsjs587@gmail.com"
+const val DEFAULT_WHATSAPP_NUMBER = "0938076209"
 private const val COLLECTION_APP_CONFIG = "app_config"
 private const val DOC_AI_SETTINGS = "ai_settings"
 private const val COLLECTION_USERS = "users"
+
+object WhatsAppSupportHelper {
+
+    fun normalizePhoneForWhatsApp(rawContact: String): String {
+        val trimmed = rawContact.trim()
+        val candidate = if (trimmed.isBlank() || trimmed.contains("@")) DEFAULT_WHATSAPP_NUMBER else trimmed
+        val digitsOnly = candidate.filter { it.isDigit() }
+        if (digitsOnly.isBlank()) return "963938076209"
+        return when {
+            digitsOnly.startsWith("00") -> digitsOnly.drop(2)
+            digitsOnly.startsWith("0") && digitsOnly.length == 10 -> "963" + digitsOnly.drop(1)
+            else -> digitsOnly
+        }
+    }
+
+    fun buildWhatsAppUrl(rawContact: String, message: String = ""): String {
+        val phone = normalizePhoneForWhatsApp(rawContact)
+        val encodedMsg = if (message.isBlank()) "" else "?text=${Uri.encode(message)}"
+        return "https://wa.me/$phone$encodedMsg"
+    }
+
+    fun formatDisplayPhone(rawContact: String): String {
+        val trimmed = rawContact.trim()
+        return if (trimmed.isBlank() || trimmed.equals(ADMIN_EMAIL, ignoreCase = true)) {
+            DEFAULT_WHATSAPP_NUMBER
+        } else {
+            trimmed
+        }
+    }
+
+    fun openWhatsAppChat(
+        context: Context,
+        rawContact: String,
+        message: String = "مرحباً، أود التواصل بخصوص تفعيل باقة مُعلِّم PRO.",
+    ): Boolean {
+        return runCatching {
+            val url = buildWhatsAppUrl(rawContact, message)
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+}
 
 enum class AiFeatureKind(
     val key: String,
@@ -57,13 +112,16 @@ data class AiSettingsConfig(
     val subscriptionPrice: Double = 9.99,
     val currencyCode: String = "USD",
     val billingPeriodLabel: String = "شهري",
-    val paymentInstructions: String = "أرسل طلب الترقية من هنا وسيفعّل الأدمن اشتراك البرو لحسابك بعد التأكد من الدفع.",
-    val supportContact: String = ADMIN_EMAIL,
+    val paymentInstructions: String = "أرسل طلب الترقية أو تواصل مباشرة عبر واتساب $DEFAULT_WHATSAPP_NUMBER وسيفعّل الأدمن باقة PRO لحسابك فوراً.",
+    val supportContact: String = DEFAULT_WHATSAPP_NUMBER,
     val freeUsageLimit: Long = 10L,
     val proUsageLimit: Long = 500L,
     val updatedByEmail: String = ADMIN_EMAIL,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    fun effectiveWhatsAppContact(): String =
+        WhatsAppSupportHelper.formatDisplayPhone(supportContact)
+
     fun isFeatureEnabled(feature: AiFeatureKind): Boolean = when (feature) {
         AiFeatureKind.CHAT -> chatEnabled
         AiFeatureKind.EXAM_GEN -> examGenEnabled
@@ -119,6 +177,7 @@ sealed interface AiAccessDecision {
     data class QuotaExhausted(val used: Long, val limit: Long) : AiAccessDecision
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AdminConfigAndEntitlementRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -128,6 +187,20 @@ class AdminConfigAndEntitlementRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    private val _adminSyncError = MutableStateFlow<String?>(null)
+    val adminSyncError: StateFlow<String?> = _adminSyncError.asStateFlow()
+
+    private val _refreshPulse = MutableStateFlow(0L)
+
+    fun requestRefresh() {
+        _adminSyncError.value = null
+        _refreshPulse.value = System.currentTimeMillis()
+    }
+
+    fun clearSyncError() {
+        _adminSyncError.value = null
+    }
 
     fun isUserAdmin(user: FirebaseUser? = auth.currentUser): Boolean {
         if (user == null) return false
@@ -162,87 +235,101 @@ class AdminConfigAndEntitlementRepository(
     }
 
     fun observeAiSettings(): Flow<AiSettingsConfig> {
-        val docRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_AI_SETTINGS)
-        return docRef.snapshots()
-            .map { snapshot ->
-                if (snapshot.exists()) {
-                    snapshot.toObject(
-                        AiSettingsConfig::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                    ) ?: AiSettingsConfig()
-                } else {
-                    AiSettingsConfig()
-                }
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                if (auth.currentUser != null) {
-                    handleFirestoreError(firestoreError ?: error, OperationType.GET, docRef.path)
-                }
-                emit(AiSettingsConfig())
+        return combine(auth.authStateFlow(), _refreshPulse) { user, _ -> user }
+            .flatMapLatest { user ->
+                if (user == null) return@flatMapLatest flowOf(AiSettingsConfig())
+                val docRef = db.collection(COLLECTION_APP_CONFIG).document(DOC_AI_SETTINGS)
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (snapshot.exists()) {
+                            val parsed = snapshot.toObject(
+                                AiSettingsConfig::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                            ) ?: AiSettingsConfig()
+                            val cleanContact = WhatsAppSupportHelper.formatDisplayPhone(parsed.supportContact)
+                            parsed.copy(supportContact = cleanContact)
+                        } else {
+                            AiSettingsConfig()
+                        }
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        if (auth.currentUser != null) {
+                            handleFirestoreError(firestoreError ?: error, OperationType.GET, docRef.path)
+                            _adminSyncError.value = "تعذر مزامنة إعدادات الذكاء السحابية: ${firestoreError?.localizedMessage ?: error.localizedMessage ?: "خطأ اتصال"}"
+                        }
+                        emit(AiSettingsConfig())
+                    }
             }
     }
 
     fun observeUserEntitlement(userId: String): Flow<UserEntitlementDoc?> {
-        if (userId.isBlank()) return flow { emit(null) }
-        val docRef = db.collection(COLLECTION_USERS).document(userId)
-        return docRef.snapshots()
-            .map { snapshot ->
-                if (snapshot.exists()) {
-                    snapshot.toObject(
-                        UserEntitlementDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                    )
-                } else {
-                    null
-                }
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                if (auth.currentUser?.uid == userId) {
-                    handleFirestoreError(firestoreError ?: error, OperationType.GET, docRef.path)
-                }
-                throw error
+        if (userId.isBlank()) return flowOf(null)
+        return combine(auth.authStateFlow(), _refreshPulse) { user, _ -> user }
+            .flatMapLatest { user ->
+                if (user == null || user.uid != userId) return@flatMapLatest flowOf(null)
+                val docRef = db.collection(COLLECTION_USERS).document(userId)
+                docRef.snapshots()
+                    .map { snapshot ->
+                        if (snapshot.exists()) {
+                            snapshot.toObject(
+                                UserEntitlementDoc::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        if (auth.currentUser?.uid == userId) {
+                            handleFirestoreError(firestoreError ?: error, OperationType.GET, docRef.path)
+                        }
+                        emit(null)
+                    }
             }
     }
 
-    fun observeAllUsersForAdmin(): Flow<List<UserEntitlementDoc>> = flow {
-        val current = auth.currentUser
-        if (!isUserAdmin(current)) {
-            emit(emptyList())
-            return@flow
-        }
-        val adminUid = current!!.uid
-        val path = COLLECTION_USERS
-        db.collection(COLLECTION_USERS)
-            .snapshots()
-            .map { snap ->
-                snap.toObjects(
-                    UserEntitlementDoc::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                ).sortedWith(
-                    compareByDescending<UserEntitlementDoc> { it.upgradeStatus == "PENDING" }
-                        .thenByDescending { it.isPro() }
-                        .thenBy { it.email }
-                )
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                if (auth.currentUser?.uid == adminUid) {
-                    handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
+    fun observeAllUsersForAdmin(): Flow<List<UserEntitlementDoc>> {
+        return combine(auth.authStateFlow(), _refreshPulse) { user, _ -> user }
+            .flatMapLatest { user ->
+                if (!isUserAdmin(user)) {
+                    return@flatMapLatest flowOf(emptyList())
                 }
-                throw error
+                val adminUid = user!!.uid
+                val path = COLLECTION_USERS
+                db.collection(COLLECTION_USERS)
+                    .snapshots()
+                    .map { snap ->
+                        _adminSyncError.value = null
+                        snap.toObjects(
+                            UserEntitlementDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        ).sortedWith(
+                            compareByDescending<UserEntitlementDoc> { it.upgradeStatus == "PENDING" }
+                                .thenByDescending { it.aiBlocked }
+                                .thenByDescending { it.isPro() }
+                                .thenBy { it.email }
+                        )
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        if (auth.currentUser?.uid == adminUid) {
+                            handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
+                            _adminSyncError.value = "تعذر تحميل قائمة المستخدمين من Firestore: ${firestoreError?.localizedMessage ?: error.localizedMessage ?: "تحقق من الصلاحيات والشبكة"}"
+                        }
+                        emit(emptyList())
+                    }
             }
-            .collect { emit(it) }
     }
 
     suspend fun ensureSignedInDocuments(user: FirebaseUser): Result<Unit> {
@@ -270,7 +357,6 @@ class AdminConfigAndEntitlementRepository(
                 )
                 docRef.set(createPayload).await()
 
-                // If verified admin signs in for the first time, automatically upgrade own doc to PRO
                 if (isUserAdmin(user)) {
                     docRef.update(
                         mapOf(
@@ -283,14 +369,16 @@ class AdminConfigAndEntitlementRepository(
             } else {
                 val existingEmail = snap.getString("email").orEmpty()
                 val existingName = snap.getString("displayName").orEmpty()
-                if (existingEmail != safeEmail || existingName != safeName) {
-                    docRef.update(
-                        mapOf(
-                            "email" to safeEmail,
-                            "displayName" to safeName,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                    ).await()
+                val updates = mutableMapOf<String, Any>()
+                if (existingEmail != safeEmail) updates["email"] = safeEmail
+                if (existingName != safeName) updates["displayName"] = safeName
+                if (isUserAdmin(user)) {
+                    if (snap.getString("tier") != "PRO") updates["tier"] = "PRO"
+                    if (snap.getString("upgradeStatus") != "APPROVED") updates["upgradeStatus"] = "APPROVED"
+                }
+                if (updates.isNotEmpty()) {
+                    updates["updatedAt"] = FieldValue.serverTimestamp()
+                    docRef.update(updates).await()
                 }
             }
 
@@ -307,6 +395,7 @@ class AdminConfigAndEntitlementRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, userDocPath)
+            _adminSyncError.value = "تعذر تهيئة بيانات الحساب: ${e.localizedMessage ?: "خطأ"}"
             Result.failure(e)
         }
     }
@@ -315,8 +404,9 @@ class AdminConfigAndEntitlementRepository(
         val path = "$COLLECTION_APP_CONFIG/$DOC_AI_SETTINGS"
         return try {
             val user = auth.currentUser ?: error("User not authenticated")
-            require(isUserAdmin(user)) { "Admin verification failed" }
+            require(isUserAdmin(user)) { "الحساب غير موثّق كأدمن ($ADMIN_EMAIL)" }
 
+            val normalizedContact = config.supportContact.trim().ifBlank { DEFAULT_WHATSAPP_NUMBER }.take(120)
             val payload = mapOf(
                 "chatEnabled" to config.chatEnabled,
                 "examGenEnabled" to config.examGenEnabled,
@@ -332,18 +422,20 @@ class AdminConfigAndEntitlementRepository(
                 "currencyCode" to config.currencyCode.trim().ifBlank { "USD" }.take(20),
                 "billingPeriodLabel" to config.billingPeriodLabel.trim().ifBlank { "شهري" }.take(40),
                 "paymentInstructions" to config.paymentInstructions.trim().take(1000),
-                "supportContact" to config.supportContact.trim().take(120),
+                "supportContact" to normalizedContact,
                 "freeUsageLimit" to config.freeUsageLimit.coerceIn(0L, 100_000L),
                 "proUsageLimit" to config.proUsageLimit.coerceIn(0L, 1_000_000L),
                 "updatedByEmail" to (user.email ?: ADMIN_EMAIL).take(160),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             db.collection(COLLECTION_APP_CONFIG).document(DOC_AI_SETTINGS).set(payload).await()
+            _adminSyncError.value = null
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            _adminSyncError.value = "فشل حفظ الإعدادات: ${e.localizedMessage ?: "خطأ"}"
             Result.failure(e)
         }
     }
@@ -401,7 +493,7 @@ class AdminConfigAndEntitlementRepository(
         val path = "$COLLECTION_USERS/$targetUserId"
         return try {
             val user = auth.currentUser ?: error("Not signed in")
-            require(isUserAdmin(user)) { "Admin verification failed" }
+            require(isUserAdmin(user)) { "الحساب غير موثّق كأدمن ($ADMIN_EMAIL)" }
             require(targetUserId.isNotBlank()) { "Target userId cannot be blank" }
             val safeTier = if (tier.uppercase() == "PRO") "PRO" else "FREE"
             val safeStatus = if (upgradeStatus in setOf("NONE", "PENDING", "APPROVED", "REJECTED")) {
@@ -421,11 +513,13 @@ class AdminConfigAndEntitlementRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+            _adminSyncError.value = null
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            _adminSyncError.value = "تعذر تحديث بيانات المستخدم: ${e.localizedMessage ?: "خطأ"}"
             Result.failure(e)
         }
     }

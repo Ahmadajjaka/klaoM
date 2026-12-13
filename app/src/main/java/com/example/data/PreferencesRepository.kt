@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.MamoGatewayProtocol
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
@@ -19,7 +20,7 @@ private val Context.moallemDataStore: DataStore<Preferences> by preferencesDataS
 
 data class AppPreferences(
     val isArabic: Boolean = true,
-    val themeMode: String = "LIGHT", // LIGHT (Default per reference), DARK, SYSTEM
+    val themeMode: String = "LIGHT",
     val fontScale: Float = 1.0f,
     val onboardingCompleted: Boolean = false,
     val pinEnabled: Boolean = false,
@@ -33,13 +34,16 @@ data class AppPreferences(
     val defaultExamDurationMin: Int = 60,
     val allowCloudAiFallback: Boolean = true,
     val preferredAiMode: String = "LOCAL_FIRST", // LOCAL_FIRST, OFFLINE_ONLY
-    val selectedGroqModelId: String = "openai/gpt-oss-120b",
-    val selectedOcrModelId: String = "meta-llama/llama-4-scout-17b-16e-instruct",
+    val selectedGroqModelId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
+    val selectedOcrModelId: String = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
     val cachedGatewayModelsJson: String = "",
-    val gatewayBaseUrl: String = "https://bav.ghifaramamo.workers.dev",
+    val gatewayBaseUrl: String = MamoGatewayProtocol.BASE_URL,
+    val customGroqApiKey: String = "",
     val defaultQuestionLanguage: String = "AR", // AR, EN, FR, BILINGUAL
     val defaultNumeralStyle: String = "WESTERN", // WESTERN (123), EASTERN_ARABIC (١٢٣)
     val showAdminFingerprintsOnLogin: Boolean = true,
+    val savedImageBytesTotal: Long = 0L,
+    val compressedImagesCount: Int = 0,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -63,13 +67,18 @@ class PreferencesRepository(private val context: Context) {
         val SELECTED_OCR_MODEL_ID = stringPreferencesKey("selected_ocr_model_id")
         val CACHED_GATEWAY_MODELS_JSON = stringPreferencesKey("cached_gateway_models_json")
         val GATEWAY_BASE_URL = stringPreferencesKey("gateway_base_url")
+        val CUSTOM_GROQ_API_KEY = stringPreferencesKey("custom_groq_api_key")
         val MIGRATED_GPT_OSS_DEFAULT = booleanPreferencesKey("migrated_gpt_oss_default")
         val DEFAULT_QUESTION_LANGUAGE = stringPreferencesKey("default_question_language")
         val DEFAULT_NUMERAL_STYLE = stringPreferencesKey("default_numeral_style")
         val SHOW_ADMIN_FINGERPRINTS_ON_LOGIN = booleanPreferencesKey("show_admin_fingerprints_on_login")
+        val SAVED_IMAGE_BYTES_TOTAL = longPreferencesKey("saved_image_bytes_total")
+        val COMPRESSED_IMAGES_COUNT = intPreferencesKey("compressed_images_count")
     }
 
     val preferences: Flow<AppPreferences> = context.moallemDataStore.data.map { p ->
+        val storedUrl = p[Keys.GATEWAY_BASE_URL] ?: MamoGatewayProtocol.BASE_URL
+        val migratedUrl = MamoGatewayProtocol.normalizeBaseUrl(storedUrl)
         AppPreferences(
             isArabic = p[Keys.IS_ARABIC] ?: true,
             themeMode = p[Keys.THEME_MODE] ?: "LIGHT",
@@ -86,13 +95,16 @@ class PreferencesRepository(private val context: Context) {
             defaultExamDurationMin = p[Keys.DEFAULT_EXAM_DURATION] ?: 60,
             allowCloudAiFallback = p[Keys.ALLOW_CLOUD_AI_FALLBACK] ?: true,
             preferredAiMode = p[Keys.PREFERRED_AI_MODE] ?: "LOCAL_FIRST",
-            selectedGroqModelId = p[Keys.SELECTED_GROQ_MODEL_ID] ?: "openai/gpt-oss-120b",
-            selectedOcrModelId = p[Keys.SELECTED_OCR_MODEL_ID] ?: "meta-llama/llama-4-scout-17b-16e-instruct",
+            selectedGroqModelId = p[Keys.SELECTED_GROQ_MODEL_ID] ?: MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
+            selectedOcrModelId = p[Keys.SELECTED_OCR_MODEL_ID] ?: MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
             cachedGatewayModelsJson = p[Keys.CACHED_GATEWAY_MODELS_JSON] ?: "",
-            gatewayBaseUrl = p[Keys.GATEWAY_BASE_URL] ?: "https://bav.ghifaramamo.workers.dev",
+            gatewayBaseUrl = migratedUrl,
+            customGroqApiKey = p[Keys.CUSTOM_GROQ_API_KEY] ?: "",
             defaultQuestionLanguage = p[Keys.DEFAULT_QUESTION_LANGUAGE] ?: "AR",
             defaultNumeralStyle = p[Keys.DEFAULT_NUMERAL_STYLE] ?: "WESTERN",
             showAdminFingerprintsOnLogin = p[Keys.SHOW_ADMIN_FINGERPRINTS_ON_LOGIN] ?: true,
+            savedImageBytesTotal = p[Keys.SAVED_IMAGE_BYTES_TOTAL] ?: 0L,
+            compressedImagesCount = p[Keys.COMPRESSED_IMAGES_COUNT] ?: 0,
         )
     }
 
@@ -118,13 +130,26 @@ class PreferencesRepository(private val context: Context) {
         it[Keys.CACHED_GATEWAY_MODELS_JSON] = rawJson
     }
     suspend fun setGatewayBaseUrl(url: String) = context.moallemDataStore.edit {
-        it[Keys.GATEWAY_BASE_URL] = url
+        it[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.normalizeBaseUrl(url)
+    }
+    suspend fun setCustomGroqApiKey(apiKey: String) = context.moallemDataStore.edit {
+        it[Keys.CUSTOM_GROQ_API_KEY] = apiKey.trim()
+    }
+    suspend fun recordImageCompressionSavings(savedBytes: Long) = context.moallemDataStore.edit {
+        it[Keys.SAVED_IMAGE_BYTES_TOTAL] = (it[Keys.SAVED_IMAGE_BYTES_TOTAL] ?: 0L) + savedBytes.coerceAtLeast(0L)
+        it[Keys.COMPRESSED_IMAGES_COUNT] = (it[Keys.COMPRESSED_IMAGES_COUNT] ?: 0) + 1
     }
     suspend fun ensureGptOssDefaultMigrated() {
         context.moallemDataStore.edit { prefs ->
             if (prefs[Keys.MIGRATED_GPT_OSS_DEFAULT] != true) {
-                prefs[Keys.SELECTED_GROQ_MODEL_ID] = "openai/gpt-oss-120b"
+                prefs[Keys.SELECTED_GROQ_MODEL_ID] = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID
+                prefs[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.BASE_URL
                 prefs[Keys.MIGRATED_GPT_OSS_DEFAULT] = true
+            } else {
+                val existingUrl = prefs[Keys.GATEWAY_BASE_URL].orEmpty()
+                if (existingUrl.contains("ghifaramamo.workers.dev", ignoreCase = true)) {
+                    prefs[Keys.GATEWAY_BASE_URL] = MamoGatewayProtocol.BASE_URL
+                }
             }
         }
     }

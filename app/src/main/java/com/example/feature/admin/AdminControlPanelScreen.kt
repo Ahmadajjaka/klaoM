@@ -4,16 +4,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -22,7 +25,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MoallemViewModel
 import com.example.data.ADMIN_EMAIL
 import com.example.data.AiSettingsConfig
+import com.example.data.DEFAULT_WHATSAPP_NUMBER
 import com.example.data.UserEntitlementDoc
+import com.example.data.WhatsAppSupportHelper
 import com.example.designsystem.*
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.LocalMoallemColors
@@ -35,6 +40,9 @@ fun AdminControlPanelScreen(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val allUsers by viewModel.adminUsersList.collectAsStateWithLifecycle()
+    val adminSyncError by viewModel.adminSyncError.collectAsStateWithLifecycle()
+    val isAdminSaving by viewModel.isAdminSaving.collectAsStateWithLifecycle()
+    val adminLastSuccessMsg by viewModel.adminLastSuccessMsg.collectAsStateWithLifecycle()
     val ext = LocalMoallemColors.current
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -48,6 +56,20 @@ fun AdminControlPanelScreen(
             title = tr("لوحة تحكم الأدمن", "Admin Control Panel"),
             subtitle = tr("إدارة ميزات الذكاء والأسعار والحصص ($ADMIN_EMAIL)", "AI Features, Pricing & Quotas ($ADMIN_EMAIL)"),
             onBack = onBack,
+            actions = {
+                if (isAdmin) {
+                    IconButton(
+                        onClick = { viewModel.refreshAdminPanelSync() },
+                        modifier = Modifier.testTag("admin_refresh_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = tr("مزامنة لوحة التحكم", "Refresh Admin Sync"),
+                            tint = Color.White,
+                        )
+                    }
+                }
+            },
         )
 
         if (!isAdmin) {
@@ -64,6 +86,68 @@ fun AdminControlPanelScreen(
                 )
             }
             return
+        }
+
+        if (isAdminSaving) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        adminSyncError?.let { err ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { viewModel.refreshAdminPanelSync() },
+                        modifier = Modifier.testTag("admin_retry_sync_button"),
+                    ) {
+                        Text(tr("إعادة المحاولة", "Retry"))
+                    }
+                }
+            }
+        }
+
+        adminLastSuccessMsg?.let { okMsg ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = ext.successContainer),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ext.success)
+                    Text(
+                        text = okMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ext.success,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { viewModel.clearAdminStatusMessages() }) {
+                        Icon(Icons.Filled.Close, contentDescription = tr("إغلاق", "Dismiss"), tint = ext.success)
+                    }
+                }
+            }
         }
 
         val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -95,15 +179,19 @@ fun AdminControlPanelScreen(
         when (selectedTab) {
             0 -> AdminFeaturesTab(
                 config = aiConfig,
+                isSaving = isAdminSaving,
                 onSave = { viewModel.saveAdminAiSettings(it) },
             )
             1 -> AdminPricingAndQuotasTab(
                 config = aiConfig,
+                isSaving = isAdminSaving,
                 onSave = { viewModel.saveAdminAiSettings(it) },
+                onFeedback = { viewModel.showToast(it) },
             )
             2 -> AdminUsersManagementTab(
                 users = allUsers,
                 config = aiConfig,
+                isSaving = isAdminSaving,
                 onUpdateUser = { user, tier, usage, bonus, blocked, status ->
                     viewModel.adminUpdateUser(
                         targetUserId = user.userId,
@@ -138,9 +226,9 @@ fun AdminControlPanelScreen(
 @Composable
 private fun AdminFeaturesTab(
     config: AiSettingsConfig,
+    isSaving: Boolean,
     onSave: (AiSettingsConfig) -> Unit,
 ) {
-    val ext = LocalMoallemColors.current
     var draft by remember(config) { mutableStateOf(config) }
 
     LazyColumn(
@@ -201,6 +289,7 @@ private fun AdminFeaturesTab(
         item {
             Button(
                 onClick = { onSave(draft) },
+                enabled = !isSaving,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -274,16 +363,20 @@ private fun AdminFeatureControlRow(
 @Composable
 private fun AdminPricingAndQuotasTab(
     config: AiSettingsConfig,
+    isSaving: Boolean,
     onSave: (AiSettingsConfig) -> Unit,
+    onFeedback: (String) -> Unit,
 ) {
-    val ext = LocalMoallemColors.current
+    val context = LocalContext.current
     var priceText by remember(config.subscriptionPrice) { mutableStateOf(config.subscriptionPrice.toString()) }
     var currencyText by remember(config.currencyCode) { mutableStateOf(config.currencyCode) }
     var periodText by remember(config.billingPeriodLabel) { mutableStateOf(config.billingPeriodLabel) }
     var freeLimitText by remember(config.freeUsageLimit) { mutableStateOf(config.freeUsageLimit.toString()) }
     var proLimitText by remember(config.proUsageLimit) { mutableStateOf(config.proUsageLimit.toString()) }
     var instructionsText by remember(config.paymentInstructions) { mutableStateOf(config.paymentInstructions) }
-    var contactText by remember(config.supportContact) { mutableStateOf(config.supportContact) }
+    var contactText by remember(config.supportContact) {
+        mutableStateOf(WhatsAppSupportHelper.formatDisplayPhone(config.supportContact))
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -291,7 +384,7 @@ private fun AdminPricingAndQuotasTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionHeader(title = tr("سعر اشتراك PRO وعدد مرات الاستخدام", "PRO Subscription Price & Quotas"))
+            SectionHeader(title = tr("سعر اشتراك PRO وحصص الاستخدام ورقم واتساب", "PRO Price, Quotas & WhatsApp Contact"))
         }
 
         item {
@@ -350,10 +443,29 @@ private fun AdminPricingAndQuotasTab(
                     OutlinedTextField(
                         value = contactText,
                         onValueChange = { contactText = it },
-                        label = { Text(tr("جهة التواصل لتفعيل الدفع", "Admin Contact")) },
+                        label = { Text(tr("رقم واتساب التواصل (افتراضي: $DEFAULT_WHATSAPP_NUMBER)", "WhatsApp Contact")) },
+                        placeholder = { Text(DEFAULT_WHATSAPP_NUMBER) },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_whatsapp_contact_input"),
                     )
+                    OutlinedButton(
+                        onClick = {
+                            val target = contactText.trim().ifBlank { DEFAULT_WHATSAPP_NUMBER }
+                            val opened = WhatsAppSupportHelper.openWhatsAppChat(
+                                context = context,
+                                rawContact = target,
+                                message = "اختبار رابط التواصل من لوحة تحكم مُعلِّم PRO",
+                            )
+                            if (!opened) {
+                                onFeedback("تعذر فتح واتساب على هذا الجهاز — الرابط: ${WhatsAppSupportHelper.buildWhatsAppUrl(target)}")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("معاينة فتح محادثة واتساب ($DEFAULT_WHATSAPP_NUMBER)", "Test WhatsApp Link"))
+                    }
                     OutlinedTextField(
                         value = instructionsText,
                         onValueChange = { instructionsText = it },
@@ -374,11 +486,12 @@ private fun AdminPricingAndQuotasTab(
                         billingPeriodLabel = periodText.trim().ifBlank { "شهري" },
                         freeUsageLimit = freeLimitText.toLongOrNull()?.coerceAtLeast(0L) ?: config.freeUsageLimit,
                         proUsageLimit = proLimitText.toLongOrNull()?.coerceAtLeast(0L) ?: config.proUsageLimit,
-                        supportContact = contactText.trim(),
+                        supportContact = contactText.trim().ifBlank { DEFAULT_WHATSAPP_NUMBER },
                         paymentInstructions = instructionsText.trim(),
                     )
                     onSave(updated)
                 },
+                enabled = !isSaving,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -397,16 +510,24 @@ private fun AdminPricingAndQuotasTab(
 private fun AdminUsersManagementTab(
     users: List<UserEntitlementDoc>,
     config: AiSettingsConfig,
+    isSaving: Boolean,
     onUpdateUser: (UserEntitlementDoc, String, Long, Long, Boolean, String) -> Unit,
 ) {
     val ext = LocalMoallemColors.current
     var filterMode by remember { mutableStateOf("ALL") }
+    var searchQuery by remember { mutableStateOf("") }
 
-    val filtered = remember(users, filterMode) {
-        when (filterMode) {
+    val filtered = remember(users, filterMode, searchQuery) {
+        val byFilter = when (filterMode) {
             "PENDING" -> users.filter { it.upgradeStatus == "PENDING" }
             "PRO" -> users.filter { it.isPro() }
+            "BLOCKED" -> users.filter { it.aiBlocked }
             else -> users
+        }
+        val q = searchQuery.trim()
+        if (q.isBlank()) byFilter
+        else byFilter.filter {
+            it.displayName.contains(q, ignoreCase = true) || it.email.contains(q, ignoreCase = true)
         }
     }
 
@@ -416,22 +537,51 @@ private fun AdminUsersManagementTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = filterMode == "ALL",
-                    onClick = { filterMode = "ALL" },
-                    label = { Text(tr("الكل (${users.size})", "All (${users.size})")) },
-                )
-                FilterChip(
-                    selected = filterMode == "PENDING",
-                    onClick = { filterMode = "PENDING" },
-                    label = { Text(tr("طلبات الترقية (${users.count { it.upgradeStatus == "PENDING" }})", "Requests")) },
-                )
-                FilterChip(
-                    selected = filterMode == "PRO",
-                    onClick = { filterMode = "PRO" },
-                    label = { Text("PRO (${users.count { it.isPro() }})") },
-                )
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text(tr("بحث عن معلم بالاسم أو البريد", "Search teacher by name or email")) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = tr("مسح", "Clear"))
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("admin_users_search_input"),
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = filterMode == "ALL",
+                        onClick = { filterMode = "ALL" },
+                        label = { Text(tr("الكل (${users.size})", "All (${users.size})")) },
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = filterMode == "PENDING",
+                        onClick = { filterMode = "PENDING" },
+                        label = { Text(tr("طلبات الترقية (${users.count { it.upgradeStatus == "PENDING" }})", "Requests")) },
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = filterMode == "PRO",
+                        onClick = { filterMode = "PRO" },
+                        label = { Text("PRO (${users.count { it.isPro() }})") },
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = filterMode == "BLOCKED",
+                        onClick = { filterMode = "BLOCKED" },
+                        label = { Text(tr("موقوفون (${users.count { it.aiBlocked }})", "Blocked (${users.count { it.aiBlocked }})")) },
+                    )
+                }
             }
         }
 
@@ -440,8 +590,8 @@ private fun AdminUsersManagementTab(
                 LuxuryEmptyState(
                     title = tr("لا يوجد مستخدمون في هذه القائمة حالياً", "No users in this view yet"),
                     subtitle = tr(
-                        "عند تسجيل دخول أي مدرس بحساب Google سيظهر هنا فوراً لتتمكن من تفعيل البرو له أو تعديل حصته.",
-                        "Signed-in teachers will appear here so you can grant PRO or adjust quotas.",
+                        "عند تسجيل دخول أي مدرس بحساب Google سيظهر هنا فوراً لتتمكن من تفعيل البرو له أو إيقاف الذكاء عنه أو تعديل حصته.",
+                        "Signed-in teachers appear here so you can grant PRO, block AI, or adjust quotas.",
                     ),
                 )
             }
@@ -454,7 +604,11 @@ private fun AdminUsersManagementTab(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(
                         1.dp,
-                        if (u.upgradeStatus == "PENDING") ChampagneGold else ext.cardBorder.copy(alpha = 0.7f),
+                        when {
+                            u.aiBlocked -> MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                            u.upgradeStatus == "PENDING" -> ChampagneGold
+                            else -> ext.cardBorder.copy(alpha = 0.7f)
+                        },
                     ),
                 ) {
                     Column(
@@ -470,11 +624,20 @@ private fun AdminUsersManagementTab(
                                 Text(u.displayName.ifBlank { "معلم" }, fontWeight = FontWeight.Bold)
                                 Text(u.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            StatusBadge(
-                                text = if (u.isPro()) "PRO" else "FREE",
-                                containerColor = if (u.isPro()) ext.goldContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (u.isPro()) ext.onGoldContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (u.aiBlocked) {
+                                    StatusBadge(
+                                        text = tr("موقوف عن الذكاء", "AI Blocked"),
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                StatusBadge(
+                                    text = if (u.isPro()) "PRO" else "FREE",
+                                    containerColor = if (u.isPro()) ext.goldContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (u.isPro()) ext.onGoldContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
 
                         Text(
@@ -511,7 +674,11 @@ private fun AdminUsersManagementTab(
                                     onClick = {
                                         onUpdateUser(u, "PRO", u.usageCount, u.bonusCredits, false, "APPROVED")
                                     },
-                                    modifier = Modifier.weight(1f).height(44.dp),
+                                    enabled = !isSaving,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("admin_user_grant_pro_${u.userId}"),
                                 ) {
                                     Text(tr("تفعيل PRO", "Grant PRO"), maxLines = 1)
                                 }
@@ -520,7 +687,11 @@ private fun AdminUsersManagementTab(
                                     onClick = {
                                         onUpdateUser(u, "FREE", u.usageCount, u.bonusCredits, u.aiBlocked, "NONE")
                                     },
-                                    modifier = Modifier.weight(1f).height(44.dp),
+                                    enabled = !isSaving,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("admin_user_revoke_pro_${u.userId}"),
                                 ) {
                                     Text(tr("إلغاء PRO", "Revoke PRO"), maxLines = 1)
                                 }
@@ -529,7 +700,8 @@ private fun AdminUsersManagementTab(
                                 onClick = {
                                     onUpdateUser(u, u.tier, u.usageCount, u.bonusCredits + 20L, u.aiBlocked, u.upgradeStatus)
                                 },
-                                modifier = Modifier.height(44.dp),
+                                enabled = !isSaving,
+                                modifier = Modifier.height(48.dp),
                             ) {
                                 Text("+20")
                             }
@@ -537,7 +709,8 @@ private fun AdminUsersManagementTab(
                                 onClick = {
                                     onUpdateUser(u, u.tier, 0L, u.bonusCredits, u.aiBlocked, u.upgradeStatus)
                                 },
-                                modifier = Modifier.height(44.dp),
+                                enabled = !isSaving,
+                                modifier = Modifier.height(48.dp),
                             ) {
                                 Text(tr("تصفير", "Reset"), maxLines = 1)
                             }
@@ -551,10 +724,19 @@ private fun AdminUsersManagementTab(
                                 onClick = {
                                     onUpdateUser(u, u.tier, u.usageCount, u.bonusCredits, !u.aiBlocked, u.upgradeStatus)
                                 },
+                                enabled = !isSaving,
+                                modifier = Modifier.testTag("admin_user_block_ai_${u.userId}"),
                             ) {
+                                Icon(
+                                    imageVector = if (u.aiBlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
+                                    contentDescription = null,
+                                    tint = if (u.aiBlocked) ext.success else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = if (u.aiBlocked) tr("إعادة تفعيل الذكاء للحساب", "Unblock AI")
-                                    else tr("إيقاف الذكاء لهذا الحساب", "Block AI"),
+                                    else tr("إلغاء الذكاء الاصطناعي لهذا الحساب", "Disable AI for User"),
                                     color = if (u.aiBlocked) ext.success else MaterialTheme.colorScheme.error,
                                 )
                             }

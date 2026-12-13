@@ -157,12 +157,12 @@ fun ToolsHubScreen(
         add(
             MoreMenuItemSpec(
                 route = MoallemRoutes.GROQ_MODELS,
-                titleAr = "الذكاء السحابي السريع (APK المستقل)",
-                titleEn = "Standalone Cloud AI Status",
+                titleAr = "مركز نماذج Groq AI (GROQ_API_KEY)",
+                titleEn = "Groq AI Model Center",
                 icon = Icons.Outlined.Tune,
                 iconTint = ext.gold,
-                badge = "Firebase AI",
-                subtitle = tr("يعمل مباشرة داخل الـ APK عبر Firebase AI Logic", "Runs directly in APK via Firebase AI Logic"),
+                badge = "Groq AI",
+                subtitle = tr("اتصال مباشر بـ Groq API • اختيار وتجربة النماذج", "Direct Groq API • Model selection & testing"),
                 tag = "more_groq_models",
             )
         )

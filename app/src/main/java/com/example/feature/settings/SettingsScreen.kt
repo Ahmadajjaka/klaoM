@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MoallemViewModel
+import com.example.core.ImageStorageOptimizer
+import com.example.data.WhatsAppSupportHelper
 import com.example.designsystem.*
 import com.example.feature.auth.signOutFromGoogle
 import com.example.ui.theme.ChampagneGold
@@ -41,6 +43,7 @@ fun SettingsScreen(
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val userEntitlement by viewModel.userEntitlement.collectAsStateWithLifecycle()
+    val mediaFootprintBytes by viewModel.mediaFootprintBytes.collectAsStateWithLifecycle()
     val ext = LocalMoallemColors.current
 
     val context = LocalContext.current
@@ -50,6 +53,11 @@ fun SettingsScreen(
 
     var showPinDialog by remember { mutableStateOf(false) }
     var showGuideExpanded by remember { mutableStateOf(false) }
+    var groqKeyInput by remember(prefs.customGroqApiKey) { mutableStateOf(prefs.customGroqApiKey) }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshMediaFootprint()
+    }
 
     Column(
         modifier = Modifier
@@ -170,6 +178,28 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(tr("تسجيل الخروج", "Sign Out"))
                             }
+                        }
+
+                        val whatsappDisplay = aiConfig.effectiveWhatsAppContact()
+                        OutlinedButton(
+                            onClick = {
+                                val opened = WhatsAppSupportHelper.openWhatsAppChat(
+                                    context = context,
+                                    rawContact = whatsappDisplay,
+                                    message = "مرحباً أستاذ أحمد، أتواصل بخصوص تطبيق مُعلِّم PRO (${currentUser?.email ?: ""}).",
+                                )
+                                if (!opened) {
+                                    viewModel.showToast("تعذر فتح واتساب — تواصل مع الرقم: $whatsappDisplay")
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_whatsapp_support_button"),
+                        ) {
+                            Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = ext.success, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("تواصل مع الدعم / التفعيل عبر واتساب: $whatsappDisplay", "WhatsApp Support: $whatsappDisplay"))
                         }
                     }
                 }
@@ -296,9 +326,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Local-First & Standalone Firebase AI Logic
+            // 2. Groq AI API & Local Models + Device Readiness
             item {
-                SectionHeader(title = tr("الذكاء الاصطناعي المستقل وفحص الجهاز", "Standalone AI & Device Readiness"))
+                SectionHeader(title = tr("محرك Groq AI الحصري وفحص الجهاز", "Groq AI Engine & Device Readiness"))
                 Spacer(Modifier.height(8.dp))
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -317,7 +347,7 @@ fun SettingsScreen(
                                 onClick = { viewModel.setPreferredAiMode("LOCAL_FIRST") },
                                 shape = SegmentedButtonDefaults.itemShape(0, 2),
                                 modifier = Modifier.testTag("ai_mode_hybrid_button"),
-                            ) { Text(tr("محلي + سحابي APK", "Local + Cloud APK")) }
+                            ) { Text(tr("محلي + Groq AI", "Local + Groq AI")) }
                             SegmentedButton(
                                 selected = prefs.preferredAiMode == "OFFLINE_ONLY",
                                 onClick = { viewModel.setPreferredAiMode("OFFLINE_ONLY") },
@@ -333,8 +363,8 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 tr(
-                                    "تفعيل الذكاء الاصطناعي السحابي المباشر داخل الـ APK (Firebase AI Logic)",
-                                    "Enable standalone in-APK Cloud AI (Firebase AI Logic)",
+                                    "تفعيل الذكاء السحابي عبر Groq API فقط (GROQ_API_KEY)",
+                                    "Enable Cloud AI strictly via Groq API (GROQ_API_KEY)",
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
@@ -345,16 +375,35 @@ fun SettingsScreen(
                             )
                         }
 
-                        Button(
-                            onClick = onOpenGroqModels,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_open_groq_models_button"),
+                        OutlinedTextField(
+                            value = groqKeyInput,
+                            onValueChange = { groqKeyInput = it },
+                            label = { Text(tr("مفتاح GROQ_API_KEY (gsk_...)", "GROQ_API_KEY (gsk_...)")) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_groq_key_input"),
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = tr("حالة الذكاء السحابي داخل الـ APK", "Standalone Cloud AI Status"),
-                                maxLines = 1,
-                            )
+                            FilledTonalButton(
+                                onClick = { viewModel.updateCustomGroqApiKey(groqKeyInput) },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_save_groq_key_button"),
+                            ) {
+                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("حفظ المفتاح", "Save Key"), maxLines = 1)
+                            }
+                            Button(
+                                onClick = onOpenGroqModels,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_open_groq_models_button"),
+                            ) {
+                                Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("نماذج Groq", "Groq Models"), maxLines = 1)
+                            }
                         }
 
                         FilledTonalButton(
@@ -368,6 +417,26 @@ fun SettingsScreen(
                                     ?: tr("فتح مدير تحميل النماذج المحلية في الخلفية", "Open Local AI Model Manager"),
                                 maxLines = 1,
                             )
+                        }
+
+                        HorizontalDivider()
+
+                        Text(tr("تخزين الصور الذكي (صيغة WebP المضغوطة)", "Smart WebP Image Compression"), style = MaterialTheme.typography.labelLarge, color = ext.success, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = tr(
+                                "تم ضغط ${prefs.compressedImagesCount} صورة بصيغة WebP لتوفير ${ImageStorageOptimizer.formatBytesSummary(prefs.savedImageBytesTotal)} من مساحة هاتفك • الحجم الحالي للوسائط: ${ImageStorageOptimizer.formatBytesSummary(mediaFootprintBytes)}",
+                                "${prefs.compressedImagesCount} images compressed to WebP (${ImageStorageOptimizer.formatBytesSummary(prefs.savedImageBytesTotal)} saved) • Current media: ${ImageStorageOptimizer.formatBytesSummary(mediaFootprintBytes)}",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.clearImageTempCache() },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_clear_webp_cache_button"),
+                        ) {
+                            Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(tr("تنظيف مخلفات الصور المؤقتة", "Clear Temp Image Cache"))
                         }
 
                         HorizontalDivider()
@@ -524,11 +593,11 @@ fun SettingsScreen(
 3) مختبر الامتحانات وبنك الأسئلة وفحص الكتب:
 ولّد امتحانات متكاملة أو استخرج الأسئلة صفحة بصفحة من كتب PDF والصور، ووافق على الأسئلة التي تعجبك، وصدّرها مع نسخ A/B/C إلى PDF أو Word.
 
-4) التصحيح الذكي بالصور (اعتماد إنساني إلزامي):
-التقط أو اختر صورة ورقة الإجابة، وراجع النص المستخرج ونسبة الثقة وعدّل العلامة قبل اعتمادها وترحيلها إلى دفتر العلامات.
+4) التصحيح الذكي ومقارنة الحل الرسمي (اعتماد إنساني إلزامي):
+ارفع الامتحان الرسمي وحله النموذجي ليقوم Groq بهيكلة الأسئلة، ثم صوّر ورقة الطالب ليقارنها سؤالاً بسؤال مع ضغط الصور بصيغة WebP لتوفير المساحة.
 
-5) الخصوصية والذكاء المستقل في الـ APK:
-جميع بياناتك الدراسية محلية 100% على جهازك الخاص. ويعمل الذكاء الاصطناعي مباشرة داخل التطبيق المثبت عبر Firebase AI Logic دون حاجة لفتح Google AI Studio، مع دعم النماذج المحلية للعمل بدون إنترنت.
+5) الخصوصية ومحرك Groq API الحصري:
+جميع بياناتك الدراسية محلية 100% على جهازك الخاص. ويعمل الذكاء الاصطناعي حصرياً عبر Groq API (GROQ_API_KEY) دون استخدام أي محرك آخر، مع دعم النماذج المحلية للعمل بدون إنترنت. للتواصل عبر واتساب: 0938076209.
                                 """.trimIndent(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

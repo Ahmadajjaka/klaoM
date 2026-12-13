@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.util.Base64
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,7 +13,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -66,17 +65,20 @@ class GatewayCallException(
 ) : Exception(message)
 
 object MamoGatewayProtocol {
-    const val BASE_URL = "https://bav.ghifaramamo.workers.dev"
-    const val CHAT_URL = "$BASE_URL/chat"
-    const val HEALTH_URL = "$BASE_URL/health"
+    const val BASE_URL = "https://api.groq.com/openai/v1"
+    const val CHAT_URL = "$BASE_URL/chat/completions"
     const val MODELS_URL = "$BASE_URL/models"
 
     const val DEFAULT_CHAT_MODEL_ID = "openai/gpt-oss-120b"
     const val DEFAULT_OCR_MODEL_ID = "meta-llama/llama-4-scout-17b-16e-instruct"
 
+    private const val PLACEHOLDER_KEY = "YOUR_GROQ_API_KEY"
+
     fun normalizeBaseUrl(raw: String): String {
         val cleaned = raw.trim().trimEnd('/')
-        if (cleaned.isBlank()) return BASE_URL
+        if (cleaned.isBlank() || cleaned.contains("ghifaramamo.workers.dev", ignoreCase = true)) {
+            return BASE_URL
+        }
         return if (cleaned.startsWith("http://", ignoreCase = true) || cleaned.startsWith("https://", ignoreCase = true)) {
             cleaned
         } else {
@@ -84,13 +86,18 @@ object MamoGatewayProtocol {
         }
     }
 
+    fun isValidKeyValue(candidate: String): Boolean {
+        val trimmed = candidate.trim()
+        return trimmed.isNotBlank() && !trimmed.equals(PLACEHOLDER_KEY, ignoreCase = true)
+    }
+
     val VERIFIED_GROQ_MODELS: List<GatewayModelInfo> = listOf(
         GatewayModelInfo(
             id = "openai/gpt-oss-120b",
             displayName = "Groq GPT-OSS 120B",
             developer = "OpenAI • Groq",
-            descriptionAr = "النموذج الأساسي الافتراضي: استدلال عميق متقدم للتحضير، الرياضيات، العلوم، وبناء الامتحانات الذكية.",
-            descriptionEn = "Primary default 120B open-weight reasoning model on Groq for lesson prep, STEM, and smart exams.",
+            descriptionAr = "النموذج الأساسي الافتراضي: استدلال عميق متقدم للتحضير، مقارنة حلول الطلاب، وبناء الامتحانات وفق القوالب.",
+            descriptionEn = "Primary 120B reasoning model on Groq for lesson prep, solution comparison grading, and template exams.",
             speedLabel = "~500 tps",
             contextLabel = "131K",
             supportsVisionOcr = false,
@@ -101,8 +108,8 @@ object MamoGatewayProtocol {
             id = "openai/gpt-oss-20b",
             displayName = "Groq GPT-OSS 20B",
             developer = "OpenAI • Groq",
-            descriptionAr = "استجابة فائقة السرعة للمهام اليومية، تلخيص المحتوى، وصياغة أوراق العمل بسرعة عالية.",
-            descriptionEn = "Ultra-fast 20B model for instant summaries, daily prep, and quick teacher workflows.",
+            descriptionAr = "استجابة فائقة السرعة للمهام اليومية، تلخيص المحتوى، وهيكلة سلالم التصحيح.",
+            descriptionEn = "Ultra-fast 20B model for instant summaries, daily prep, and quick answer-key parsing.",
             speedLabel = "~1000 tps",
             contextLabel = "131K",
             supportsVisionOcr = false,
@@ -111,7 +118,7 @@ object MamoGatewayProtocol {
         GatewayModelInfo(
             id = "llama-3.3-70b-versatile",
             displayName = "Llama 3.3 70B",
-            developer = "Meta",
+            developer = "Meta • Groq",
             descriptionAr = "نموذج متعدد اللغات عالي الدقة لتحضير الدروس، الامتحانات، والمحادثات التربوية المتوازنة.",
             descriptionEn = "Versatile 70B multilingual model for lesson plans, exams, and educational dialogue.",
             speedLabel = "~280 tps",
@@ -122,9 +129,9 @@ object MamoGatewayProtocol {
         GatewayModelInfo(
             id = "qwen/qwen3-32b",
             displayName = "Qwen 3 32B",
-            developer = "Alibaba Qwen",
+            developer = "Alibaba Qwen • Groq",
             descriptionAr = "نموذج متوازن يدعم التفكير المنطقي واللغة العربية بإتقان في الشرح والتصحيح اللغوي والعلمي.",
-            descriptionEn = "Dual-mode reasoning & dialogue model with strong Arabic fluency and STEM precision.",
+            descriptionEn = "Dual-mode reasoning model with strong Arabic fluency and STEM precision.",
             speedLabel = "~400 tps",
             contextLabel = "131K",
             supportsVisionOcr = false,
@@ -132,10 +139,10 @@ object MamoGatewayProtocol {
         ),
         GatewayModelInfo(
             id = "meta-llama/llama-4-scout-17b-16e-instruct",
-            displayName = "Llama 4 Scout",
-            developer = "Meta",
-            descriptionAr = "نموذج رؤية حاسوبية وOCR متكامل لقراءة صور الكتب، الملخصات، وأوراق الإجابة بدقة.",
-            descriptionEn = "Native multimodal Vision & OCR model for reading textbooks, notes, and answer sheets.",
+            displayName = "Llama 4 Scout (Vision OCR)",
+            developer = "Meta • Groq",
+            descriptionAr = "نموذج الرؤية البصرية وOCR المعتمد لقراءة أوراق الامتحانات، الحلول النموذجية، وصفحات الكتب.",
+            descriptionEn = "Native Vision & OCR model for reading answer sheets, official keys, and textbook pages.",
             speedLabel = "~460 tps",
             contextLabel = "128K",
             supportsVisionOcr = true,
@@ -148,6 +155,7 @@ object MamoGatewayProtocol {
         messages: List<Pair<String, String>>,
         temperature: Double = 0.7,
         maxTokens: Int = 2048,
+        responseFormatJson: Boolean = false,
     ): String {
         val arr = JSONArray()
         messages.forEach { (role, content) ->
@@ -163,6 +171,9 @@ object MamoGatewayProtocol {
             put("messages", arr)
             put("temperature", temperature)
             put("max_tokens", maxTokens)
+            if (responseFormatJson) {
+                put("response_format", JSONObject().put("type", "json_object"))
+            }
         }.toString()
     }
 
@@ -172,6 +183,7 @@ object MamoGatewayProtocol {
         base64Jpeg: String,
         temperature: Double = 0.0,
         maxTokens: Int = 2048,
+        responseFormatJson: Boolean = false,
     ): String {
         val contentArray = JSONArray().apply {
             put(JSONObject().apply {
@@ -196,6 +208,9 @@ object MamoGatewayProtocol {
             put("messages", messages)
             put("temperature", temperature)
             put("max_tokens", maxTokens)
+            if (responseFormatJson) {
+                put("response_format", JSONObject().put("type", "json_object"))
+            }
         }.toString()
     }
 
@@ -204,13 +219,13 @@ object MamoGatewayProtocol {
         if (root.has("error")) {
             val errObj = root.optJSONObject("error")
             val msg = errObj?.optString("message")?.ifBlank { null }
-                ?: root.optString("error").ifBlank { "خطأ من خادم الذكاء الاصطناعي" }
+                ?: root.optString("error").ifBlank { "خطأ من خادم Groq API" }
             throw IllegalStateException(msg)
         }
         val choices = root.optJSONArray("choices")
-            ?: throw IllegalStateException("الاستجابة لا تحتوي على مصفوفة choices")
+            ?: throw IllegalStateException("الاستجابة من Groq لا تحتوي على choices")
         if (choices.length() == 0) {
-            throw IllegalStateException("لم يُرجع الخادم أي خيارات في choices")
+            throw IllegalStateException("لم يُرجع خادم Groq أي خيارات")
         }
         val first = choices.getJSONObject(0)
         val messageObj = first.optJSONObject("message")
@@ -229,8 +244,8 @@ object MamoGatewayProtocol {
             trimmed.startsWith("[") -> JSONArray(trimmed)
             else -> {
                 val root = JSONObject(trimmed)
-                root.optJSONArray("models")
-                    ?: root.optJSONArray("data")
+                root.optJSONArray("data")
+                    ?: root.optJSONArray("models")
                     ?: return VERIFIED_GROQ_MODELS
             }
         }
@@ -240,6 +255,10 @@ object MamoGatewayProtocol {
             val item = arr.optJSONObject(i) ?: continue
             val id = item.optString("id").trim()
             if (id.isBlank()) continue
+            // Skip audio-only whisper/guard models when listing LLM/Vision models
+            if (id.contains("whisper", ignoreCase = true) || id.contains("tts", ignoreCase = true) || id.contains("guard", ignoreCase = true)) {
+                continue
+            }
             val fallbackMeta = defaultsById[id]
             val developer = item.optString("developer")
                 .ifBlank { item.optString("owned_by") }
@@ -249,10 +268,10 @@ object MamoGatewayProtocol {
                 .ifBlank { fallbackMeta?.displayName ?: id }
             val descAr = item.optString("descriptionAr")
                 .ifBlank { item.optString("description") }
-                .ifBlank { fallbackMeta?.descriptionAr ?: "نموذج مضاف من خادم MAMO AI Gateway" }
+                .ifBlank { fallbackMeta?.descriptionAr ?: "نموذج نشط من منصة Groq Cloud" }
             val descEn = item.optString("descriptionEn")
                 .ifBlank { item.optString("description") }
-                .ifBlank { fallbackMeta?.descriptionEn ?: "Model provided dynamically by MAMO AI Gateway" }
+                .ifBlank { fallbackMeta?.descriptionEn ?: "Live model from Groq Cloud API" }
             val speed = item.optString("speedLabel")
                 .ifBlank { item.optString("speed") }
                 .ifBlank { fallbackMeta?.speedLabel ?: "Groq LPU" }
@@ -264,7 +283,7 @@ object MamoGatewayProtocol {
             val vision = if (item.has("supportsVisionOcr") || item.has("vision")) {
                 item.optBoolean("supportsVisionOcr", item.optBoolean("vision", false))
             } else {
-                fallbackMeta?.supportsVisionOcr ?: (id.contains("scout", true) || id.contains("vision", true))
+                fallbackMeta?.supportsVisionOcr ?: (id.contains("scout", true) || id.contains("maverick", true) || id.contains("vision", true))
             }
             val available = if (item.has("available")) {
                 item.optBoolean("available", true)
@@ -286,67 +305,23 @@ object MamoGatewayProtocol {
                 )
             )
         }
-        return if (parsed.isEmpty()) VERIFIED_GROQ_MODELS else parsed
+        val sorted = parsed.sortedWith(
+            compareByDescending<GatewayModelInfo> { it.id == DEFAULT_CHAT_MODEL_ID }
+                .thenByDescending { it.id == DEFAULT_OCR_MODEL_ID }
+                .thenByDescending { defaultsById.containsKey(it.id) }
+                .thenBy { it.displayName }
+        )
+        return if (sorted.isEmpty()) VERIFIED_GROQ_MODELS else sorted
     }
 
     private fun inferDeveloperFromId(id: String): String = when {
-        id.contains("llama", ignoreCase = true) -> "Meta"
-        id.contains("gpt", ignoreCase = true) || id.contains("openai", ignoreCase = true) -> "OpenAI"
-        id.contains("qwen", ignoreCase = true) -> "Alibaba Qwen"
+        id.contains("llama", ignoreCase = true) -> "Meta • Groq"
+        id.contains("gpt", ignoreCase = true) || id.contains("openai", ignoreCase = true) -> "OpenAI • Groq"
+        id.contains("qwen", ignoreCase = true) -> "Alibaba Qwen • Groq"
+        id.contains("deepseek", ignoreCase = true) -> "DeepSeek • Groq"
+        id.contains("gemma", ignoreCase = true) -> "Google Gemma • Groq"
         else -> "Groq Cloud"
     }
-
-    val WORKER_REFERENCE_JS: String = """
-        // Cloudflare Worker for MAMO AI Gateway (Secret: GROQ_API_KEY)
-        export default {
-          async fetch(request, env) {
-            const url = new URL(request.url);
-            const cors = {
-              "Access-Control-Allow-Origin": "*",
-              "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-              "Access-Control-Allow-Headers": "Content-Type, Authorization",
-              "Content-Type": "application/json; charset=utf-8",
-            };
-            if (request.method === "OPTIONS") return new Response(null, { headers: cors });
-
-            if (url.pathname === "/health") {
-              return new Response(JSON.stringify({ ok: true, service: "MAMO AI Gateway", hasKey: Boolean(env.GROQ_API_KEY) }), { headers: cors });
-            }
-
-            if (url.pathname === "/models" && request.method === "GET") {
-              const models = [
-                { id: "openai/gpt-oss-120b", name: "Groq GPT-OSS 120B", developer: "OpenAI", speedLabel: "~500 tps", available: true, isDefault: true },
-                { id: "openai/gpt-oss-20b", name: "Groq GPT-OSS 20B", developer: "OpenAI", speedLabel: "~1000 tps", available: true },
-                { id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B", developer: "Meta", speedLabel: "~280 tps", available: true },
-                { id: "qwen/qwen3-32b", name: "Qwen 3 32B", developer: "Alibaba Qwen", speedLabel: "~400 tps", available: true },
-                { id: "meta-llama/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout", developer: "Meta", speedLabel: "~460 tps", vision: true, available: true }
-              ];
-              return new Response(JSON.stringify({ models }), { headers: cors });
-            }
-
-            if (url.pathname === "/chat" && request.method === "POST") {
-              const body = await request.json();
-              const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-                method: "POST",
-                headers: {
-                  "Authorization": "Bearer " + env.GROQ_API_KEY,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  model: body.model || "openai/gpt-oss-120b",
-                  messages: body.messages || [],
-                  temperature: body.temperature ?? 0.7,
-                  max_tokens: body.max_tokens ?? 2048,
-                }),
-              });
-              const data = await resp.text();
-              return new Response(data, { status: resp.status, headers: cors });
-            }
-
-            return new Response(JSON.stringify({ error: "Not Found" }), { status: 404, headers: cors });
-          }
-        };
-    """.trimIndent()
 }
 
 class MamoGatewayClient(private val context: Context) {
@@ -354,20 +329,43 @@ class MamoGatewayClient(private val context: Context) {
     @Volatile
     private var baseUrl: String = MamoGatewayProtocol.BASE_URL
 
+    @Volatile
+    private var customApiKey: String = ""
+
     fun setBaseUrl(rawUrl: String) {
         baseUrl = MamoGatewayProtocol.normalizeBaseUrl(rawUrl)
     }
 
     fun getBaseUrl(): String = baseUrl
 
-    private fun healthUrl(): String = "$baseUrl/health"
+    fun setApiKey(rawKey: String) {
+        customApiKey = rawKey.trim()
+    }
+
+    fun resolveApiKey(): String {
+        val custom = customApiKey.trim()
+        if (MamoGatewayProtocol.isValidKeyValue(custom)) return custom
+        val buildKey = runCatching { BuildConfig.GROQ_API_KEY }.getOrDefault("").trim()
+        if (MamoGatewayProtocol.isValidKeyValue(buildKey)) return buildKey
+        return ""
+    }
+
+    fun hasConfiguredApiKey(): Boolean = resolveApiKey().isNotBlank()
+
+    fun getMaskedApiKey(): String {
+        val key = resolveApiKey()
+        if (key.isBlank()) return "غير مضبوط"
+        if (key.length <= 10) return "••••••"
+        return "${key.take(6)}••••${key.takeLast(4)}"
+    }
+
     private fun modelsUrl(): String = "$baseUrl/models"
-    private fun chatUrl(): String = "$baseUrl/chat"
+    private fun chatUrl(): String = "$baseUrl/chat/completions"
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -377,10 +375,6 @@ class MamoGatewayClient(private val context: Context) {
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
-
-    private fun isCloudflare1042(statusCode: Int, body: String): Boolean {
-        return statusCode == 404 && body.contains("1042")
     }
 
     suspend fun checkHealth(): GatewayHealthStatus = withContext(Dispatchers.IO) {
@@ -393,9 +387,21 @@ class MamoGatewayClient(private val context: Context) {
                 messageEn = "No internet connection",
             )
         }
+        val apiKey = resolveApiKey()
+        if (apiKey.isBlank()) {
+            return@withContext GatewayHealthStatus(
+                isConnected = false,
+                statusCode = 401,
+                latencyMs = 0L,
+                messageAr = "مفتاح GROQ_API_KEY غير مُدخل بعد. أضفه من الأسفل أو من Secrets ليعمل الذكاء فوراً.",
+                messageEn = "GROQ_API_KEY is missing. Enter it below or in Secrets.",
+            )
+        }
+
         val start = System.currentTimeMillis()
         val req = Request.Builder()
-            .url(healthUrl())
+            .url(modelsUrl())
+            .header("Authorization", "Bearer $apiKey")
             .get()
             .build()
         try {
@@ -408,17 +414,17 @@ class MamoGatewayClient(private val context: Context) {
                             isConnected = true,
                             statusCode = resp.code,
                             latencyMs = elapsed,
-                            messageAr = "متصل بخادم MAMO AI Gateway (${elapsed} ms)",
-                            messageEn = "Connected to MAMO AI Gateway (${elapsed} ms)",
+                            messageAr = "متصل مباشرة بخادم Groq API (${elapsed} ms)",
+                            messageEn = "Connected directly to Groq API (${elapsed} ms)",
                         )
                     }
-                    isCloudflare1042(resp.code, body) -> {
+                    resp.code == 401 || resp.code == 403 -> {
                         GatewayHealthStatus(
                             isConnected = false,
-                            statusCode = 404,
+                            statusCode = resp.code,
                             latencyMs = elapsed,
-                            messageAr = "خادم Cloudflare Worker غير منشور أو معطّل على هذا النطاق (Error 1042). يرجى نشر السكربت وتفعيل workers.dev أو تعديل الرابط أدناه.",
-                            messageEn = "Cloudflare Worker not deployed/enabled at this URL (HTTP 404 • Error 1042).",
+                            messageAr = "مفتاح GROQ_API_KEY غير صالح أو منتهي (HTTP ${resp.code}).",
+                            messageEn = "Invalid or unauthorized GROQ_API_KEY (HTTP ${resp.code}).",
                         )
                     }
                     else -> {
@@ -426,8 +432,8 @@ class MamoGatewayClient(private val context: Context) {
                             isConnected = false,
                             statusCode = resp.code,
                             latencyMs = elapsed,
-                            messageAr = "الخادم أعاد رمز الحالة ${resp.code}: ${body.take(80)}",
-                            messageEn = "Server returned HTTP ${resp.code}",
+                            messageAr = "خادم Groq أعاد رمز ${resp.code}: ${body.take(80)}",
+                            messageEn = "Groq server returned HTTP ${resp.code}",
                         )
                     }
                 }
@@ -437,16 +443,16 @@ class MamoGatewayClient(private val context: Context) {
                 isConnected = false,
                 statusCode = 408,
                 latencyMs = System.currentTimeMillis() - start,
-                messageAr = "انتهت مهلة الاتصال بالخادم",
-                messageEn = "Gateway connection timed out",
+                messageAr = "انتهت مهلة الاتصال بخادم Groq API",
+                messageEn = "Groq API connection timed out",
             )
         } catch (e: Exception) {
             GatewayHealthStatus(
                 isConnected = false,
                 statusCode = 0,
                 latencyMs = System.currentTimeMillis() - start,
-                messageAr = "تعذر الوصول إلى الخادم: ${e.localizedMessage ?: "خطأ شبكة"}",
-                messageEn = "Gateway unreachable: ${e.localizedMessage ?: "Network error"}",
+                messageAr = "تعذر الوصول إلى Groq API: ${e.localizedMessage ?: "خطأ شبكة"}",
+                messageEn = "Groq API unreachable: ${e.localizedMessage ?: "Network error"}",
             )
         }
     }
@@ -457,12 +463,24 @@ class MamoGatewayClient(private val context: Context) {
                 models = MamoGatewayProtocol.VERIFIED_GROQ_MODELS,
                 fromServer = false,
                 rawJson = "",
-                messageAr = "وضع عدم الاتصال: يتم عرض القائمة المرجعية المحفوظة.",
-                messageEn = "Offline: showing cached verified catalog.",
+                messageAr = "وضع عدم الاتصال: يتم عرض كتالوج نماذج Groq المحفوظ.",
+                messageEn = "Offline: showing cached verified Groq catalog.",
             )
         }
+        val apiKey = resolveApiKey()
+        if (apiKey.isBlank()) {
+            return@withContext GatewayModelsSyncResult(
+                models = MamoGatewayProtocol.VERIFIED_GROQ_MODELS,
+                fromServer = false,
+                rawJson = "",
+                messageAr = "أدخل مفتاح GROQ_API_KEY لمزامنة قائمة النماذج الحية من Groq.",
+                messageEn = "Provide GROQ_API_KEY to sync live models from Groq.",
+            )
+        }
+
         val req = Request.Builder()
             .url(modelsUrl())
+            .header("Authorization", "Bearer $apiKey")
             .get()
             .build()
         try {
@@ -474,23 +492,15 @@ class MamoGatewayClient(private val context: Context) {
                         models = models,
                         fromServer = true,
                         rawJson = body,
-                        messageAr = "تم تحديث ${models.size} نموذج مباشرة من خادم MAMO AI.",
-                        messageEn = "Synced ${models.size} models live from MAMO AI Gateway.",
-                    )
-                } else if (isCloudflare1042(resp.code, body)) {
-                    GatewayModelsSyncResult(
-                        models = MamoGatewayProtocol.VERIFIED_GROQ_MODELS,
-                        fromServer = false,
-                        rawJson = "",
-                        messageAr = "الرابط الحالي يعيد Error 1042 (العامل غير منشور على Cloudflare) — عرض كتالوج Groq المرجعي.",
-                        messageEn = "Worker URL returned Cloudflare Error 1042 — showing verified Groq catalog.",
+                        messageAr = "تم تحديث ${models.size} نموذجاً مباشرة من Groq API.",
+                        messageEn = "Synced ${models.size} live models from Groq API.",
                     )
                 } else {
                     GatewayModelsSyncResult(
                         models = MamoGatewayProtocol.VERIFIED_GROQ_MODELS,
                         fromServer = false,
                         rawJson = "",
-                        messageAr = "نقطة /models أعادت HTTP ${resp.code} — يتم عرض قائمة Groq المعتمدة.",
+                        messageAr = "تعذرت المزامنة (HTTP ${resp.code}) — عرض قائمة Groq المعتمدة.",
                         messageEn = "/models returned HTTP ${resp.code} — showing verified Groq catalog.",
                     )
                 }
@@ -500,8 +510,8 @@ class MamoGatewayClient(private val context: Context) {
                 models = MamoGatewayProtocol.VERIFIED_GROQ_MODELS,
                 fromServer = false,
                 rawJson = "",
-                messageAr = "تعذر مزامنة /models (${e.localizedMessage ?: "شبكة"}) — عرض القائمة المعتمدة.",
-                messageEn = "Could not sync /models — showing verified Groq catalog.",
+                messageAr = "تعذر مزامنة Groq /models (${e.localizedMessage ?: "شبكة"}) — عرض القائمة المعتمدة.",
+                messageEn = "Could not sync Groq /models — showing verified Groq catalog.",
             )
         }
     }
@@ -511,10 +521,33 @@ class MamoGatewayClient(private val context: Context) {
         messages: List<Pair<String, String>>,
         temperature: Double = 0.7,
         maxTokens: Int = 2048,
+        responseFormatJson: Boolean = false,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val chosenModel = modelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
-        val payload = MamoGatewayProtocol.buildTextChatPayload(chosenModel, messages, temperature, maxTokens)
-        executeChatRequest(chosenModel, payload)
+        val payload = MamoGatewayProtocol.buildTextChatPayload(
+            modelId = chosenModel,
+            messages = messages,
+            temperature = temperature,
+            maxTokens = maxTokens,
+            responseFormatJson = responseFormatJson,
+        )
+        try {
+            executeChatRequest(chosenModel, payload)
+        } catch (e: GatewayCallException) {
+            // If a particular model does not support response_format=json_object (HTTP 400), retry once cleanly without it
+            if (responseFormatJson && e.statusCode == 400) {
+                val plainPayload = MamoGatewayProtocol.buildTextChatPayload(
+                    modelId = chosenModel,
+                    messages = messages,
+                    temperature = temperature,
+                    maxTokens = maxTokens,
+                    responseFormatJson = false,
+                )
+                executeChatRequest(chosenModel, plainPayload)
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun ocrWithVision(
@@ -523,17 +556,35 @@ class MamoGatewayClient(private val context: Context) {
         modelId: String = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
         temperature: Double = 0.0,
         maxTokens: Int = 2048,
+        responseFormatJson: Boolean = false,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val chosenModel = modelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
-        val base64 = encodeBitmapToBase64Jpeg(bitmap)
+        val base64 = ImageStorageOptimizer.encodeForVisionPayload(bitmap, maxDim = 1400, quality = 80)
         val payload = MamoGatewayProtocol.buildVisionOcrPayload(
             modelId = chosenModel,
             promptText = promptText,
             base64Jpeg = base64,
             temperature = temperature,
             maxTokens = maxTokens,
+            responseFormatJson = responseFormatJson,
         )
-        executeChatRequest(chosenModel, payload)
+        try {
+            executeChatRequest(chosenModel, payload)
+        } catch (e: GatewayCallException) {
+            if (responseFormatJson && e.statusCode == 400) {
+                val plainPayload = MamoGatewayProtocol.buildVisionOcrPayload(
+                    modelId = chosenModel,
+                    promptText = promptText,
+                    base64Jpeg = base64,
+                    temperature = temperature,
+                    maxTokens = maxTokens,
+                    responseFormatJson = false,
+                )
+                executeChatRequest(chosenModel, plainPayload)
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun testModel(
@@ -580,8 +631,20 @@ class MamoGatewayClient(private val context: Context) {
                 suggestedModelId = suggestAlternativeModel(modelId),
             )
         }
+        val apiKey = resolveApiKey()
+        if (apiKey.isBlank()) {
+            throw GatewayCallException(
+                message = "مفتاح GROQ_API_KEY غير مضبوط. أدخل المفتاح (gsk_...) من الإعدادات أو مركز نماذج Groq لتشغيل الذكاء فوراً.",
+                failedModelId = modelId,
+                suggestedModelId = null,
+                statusCode = 401,
+            )
+        }
+
         val req = Request.Builder()
             .url(chatUrl())
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
             .post(jsonPayload.toRequestBody(jsonMediaType))
             .build()
 
@@ -589,14 +652,6 @@ class MamoGatewayClient(private val context: Context) {
             client.newCall(req).execute().use { resp ->
                 val rawBody = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    if (isCloudflare1042(resp.code, rawBody)) {
-                        throw GatewayCallException(
-                            message = "خادم MAMO AI Gateway ($baseUrl) غير منشور أو معطّل حالياً على Cloudflare (HTTP 404 • Error 1042). يرجى نشر Worker أو تحديث عنوان الخادم من «مركز نماذج Groq AI»، أو استخدام بنك الأسئلة والنماذج المحلية.",
-                            failedModelId = modelId,
-                            suggestedModelId = null,
-                            statusCode = 404,
-                        )
-                    }
                     val serverErr = try {
                         val obj = JSONObject(rawBody)
                         obj.optJSONObject("error")?.optString("message")
@@ -606,8 +661,13 @@ class MamoGatewayClient(private val context: Context) {
                     } catch (_: Exception) {
                         rawBody.take(180)
                     }
+                    val friendly = when (resp.code) {
+                        401, 403 -> "مفتاح GROQ_API_KEY غير صالح أو غير مصرح له ($serverErr)"
+                        429 -> "تم بلوغ حد الطلبات المؤقت على Groq API. انتظر لحظة أو بدّل النموذج: $serverErr"
+                        else -> "فشل نموذج Groq ($modelId) برمز HTTP ${resp.code}: $serverErr"
+                    }
                     throw GatewayCallException(
-                        message = "فشل النموذج ($modelId) برمز HTTP ${resp.code}: $serverErr",
+                        message = friendly,
                         failedModelId = modelId,
                         suggestedModelId = suggestAlternativeModel(modelId),
                         statusCode = resp.code,
@@ -616,7 +676,7 @@ class MamoGatewayClient(private val context: Context) {
                 val (content, actualModel) = MamoGatewayProtocol.parseChatResponseContent(rawBody)
                 if (content.isBlank()) {
                     throw GatewayCallException(
-                        message = "أرجع النموذج ($modelId) رداً فارغاً.",
+                        message = "أرجع نموذج Groq ($modelId) رداً فارغاً.",
                         failedModelId = modelId,
                         suggestedModelId = suggestAlternativeModel(modelId),
                     )
@@ -627,26 +687,26 @@ class MamoGatewayClient(private val context: Context) {
             throw e
         } catch (e: SocketTimeoutException) {
             throw GatewayCallException(
-                message = "انتهت مهلة الاستجابة من خادم MAMO AI Gateway مع النموذج ($modelId). يمكنك المحاولة مجدداً أو تجربة نموذج أسرع.",
+                message = "انتهت مهلة الاستجابة من Groq API مع النموذج ($modelId). يمكنك المحاولة مجدداً أو اختيار نموذج أسرع.",
                 failedModelId = modelId,
                 suggestedModelId = suggestAlternativeModel(modelId),
                 statusCode = 408,
             )
         } catch (e: UnknownHostException) {
             throw GatewayCallException(
-                message = "تعذر الوصول إلى عنوان الخادم bav.ghifaramamo.workers.dev. تحقق من الاتصال بالإنترنت.",
+                message = "تعذر الوصول إلى api.groq.com. تحقق من الاتصال بالإنترنت.",
                 failedModelId = modelId,
                 suggestedModelId = null,
             )
         } catch (e: IOException) {
             throw GatewayCallException(
-                message = "انقطع الاتصال أثناء التواصل مع خادم الذكاء الاصطناعي: ${e.localizedMessage ?: "IO Error"}",
+                message = "انقطع الاتصال أثناء التواصل مع Groq API: ${e.localizedMessage ?: "IO Error"}",
                 failedModelId = modelId,
                 suggestedModelId = suggestAlternativeModel(modelId),
             )
         } catch (e: Exception) {
             throw GatewayCallException(
-                message = "تعذر معالجة رد الخادم للنموذج ($modelId): ${e.localizedMessage ?: "خطأ غير متوقع"}",
+                message = "تعذر معالجة رد Groq للنموذج ($modelId): ${e.localizedMessage ?: "خطأ غير متوقع"}",
                 failedModelId = modelId,
                 suggestedModelId = suggestAlternativeModel(modelId),
             )
@@ -656,26 +716,8 @@ class MamoGatewayClient(private val context: Context) {
     private fun suggestAlternativeModel(failedId: String): String {
         return when (failedId) {
             MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID -> "openai/gpt-oss-20b"
-            MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID -> MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID
+            MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID -> "llama-3.3-70b-versatile"
             else -> MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID
         }
-    }
-
-    private fun encodeBitmapToBase64Jpeg(source: Bitmap, maxDimension: Int = 1600): String {
-        val maxSide = maxOf(source.width, source.height)
-        val scaled = if (maxSide > maxDimension) {
-            val ratio = maxDimension.toFloat() / maxSide.toFloat()
-            Bitmap.createScaledBitmap(
-                source,
-                (source.width * ratio).toInt().coerceAtLeast(1),
-                (source.height * ratio).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            source
-        }
-        val baos = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 86, baos)
-        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
 }

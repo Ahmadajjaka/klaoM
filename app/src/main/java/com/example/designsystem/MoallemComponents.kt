@@ -52,70 +52,26 @@ import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LocalMoallemColors
 
 /**
- * Exact Reference Brand Emblem: Golden open book + mortarboard/sparkle above it.
+ * International Editorial Crest Medallion (Photographic Asset).
  */
 @Composable
 fun MoallemBrandEmblem(
     modifier: Modifier = Modifier.size(38.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-
-        // Open book pages (warm ivory fill)
-        val leftPage = Path().apply {
-            moveTo(cx - w * 0.03f, h * 0.84f)
-            lineTo(w * 0.14f, h * 0.74f)
-            lineTo(w * 0.14f, h * 0.44f)
-            quadraticTo(w * 0.32f, h * 0.44f, cx - w * 0.03f, h * 0.54f)
-            close()
-        }
-        val rightPage = Path().apply {
-            moveTo(cx + w * 0.03f, h * 0.84f)
-            lineTo(w * 0.86f, h * 0.74f)
-            lineTo(w * 0.86f, h * 0.44f)
-            quadraticTo(w * 0.68f, h * 0.44f, cx + w * 0.03f, h * 0.54f)
-            close()
-        }
-        drawPath(leftPage, color = Color(0xFFFAF4E6))
-        drawPath(rightPage, color = Color(0xFFFAF4E6))
-
-        // Gold outer book cradle
-        val cradle = Path().apply {
-            moveTo(w * 0.08f, h * 0.50f)
-            lineTo(w * 0.08f, h * 0.79f)
-            lineTo(cx, h * 0.90f)
-            lineTo(w * 0.92f, h * 0.79f)
-            lineTo(w * 0.92f, h * 0.50f)
-        }
-        drawPath(
-            path = cradle,
-            color = ChampagneGoldBright,
-            style = Stroke(width = w * 0.075f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-
-        // Graduation cap above the open book (matching Home/Classes TopBar emblem)
-        val capDiamond = Path().apply {
-            moveTo(cx, h * 0.12f)
-            lineTo(w * 0.78f, h * 0.27f)
-            lineTo(cx, h * 0.41f)
-            lineTo(w * 0.22f, h * 0.27f)
-            close()
-        }
-        drawPath(capDiamond, color = ChampagneGoldBright)
-        drawRoundRect(
-            color = ChampagneGold,
-            topLeft = Offset(cx - w * 0.16f, h * 0.34f),
-            size = Size(w * 0.32f, h * 0.10f),
-            cornerRadius = CornerRadius(w * 0.04f),
-        )
-        drawLine(
-            color = ChampagneGoldBright,
-            start = Offset(w * 0.75f, h * 0.27f),
-            end = Offset(w * 0.75f, h * 0.43f),
-            strokeWidth = w * 0.045f,
-            cap = StrokeCap.Round,
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = DeepNavy,
+        border = BorderStroke(1.2.dp, ChampagneGoldBright.copy(alpha = 0.85f)),
+        shadowElevation = 2.dp,
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.img_brand_crest),
+            contentDescription = tr("شعار مُعلِّم PRO", "MOALLEM PRO Crest"),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape),
         )
     }
 }
@@ -148,7 +104,7 @@ fun MoallemBrandTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                MoallemBrandEmblem(modifier = Modifier.size(38.dp))
+                MoallemBrandEmblem(modifier = Modifier.size(40.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -267,109 +223,23 @@ fun MoallemReferenceBottomBar(
 }
 
 /**
- * Clean Editorial Books + Graduation Cap + Olive Leaf Illustration for Home Hero Card (Reference Image 1).
+ * Editorial International Academic Photography Card for Hero Strip (replaces cartoon illustration).
  */
 @Composable
 fun EditorialBooksCapIllustration(
-    modifier: Modifier = Modifier.size(width = 116.dp, height = 84.dp),
+    modifier: Modifier = Modifier.size(width = 122.dp, height = 78.dp),
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-
-        // Soft ambient oval glow behind illustration
-        drawCircle(
-            color = Color(0xFFE7DEC9).copy(alpha = 0.7f),
-            radius = w * 0.34f,
-            center = Offset(w * 0.44f, h * 0.56f),
-        )
-
-        // Olive leaf sprig on left
-        val stem = Path().apply {
-            moveTo(w * 0.24f, h * 0.90f)
-            quadraticTo(w * 0.16f, h * 0.68f, w * 0.18f, h * 0.42f)
-        }
-        drawPath(stem, color = Color(0xFF4B6B4F), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
-        listOf(
-            Offset(w * 0.15f, h * 0.55f),
-            Offset(w * 0.22f, h * 0.62f),
-            Offset(w * 0.17f, h * 0.72f),
-        ).forEach { pt ->
-            drawOval(
-                color = Color(0xFF7D9A72),
-                topLeft = Offset(pt.x - 5.dp.toPx(), pt.y - 3.dp.toPx()),
-                size = Size(10.dp.toPx(), 6.dp.toPx()),
-            )
-        }
-
-        // Bottom Gold Book
-        drawRoundRect(
-            color = Color(0xFFC5963E),
-            topLeft = Offset(w * 0.27f, h * 0.73f),
-            size = Size(w * 0.64f, h * 0.17f),
-            cornerRadius = CornerRadius(4.dp.toPx()),
-        )
-        drawRoundRect(
-            color = Color(0xFFFAF5EA),
-            topLeft = Offset(w * 0.33f, h * 0.765f),
-            size = Size(w * 0.55f, h * 0.10f),
-            cornerRadius = CornerRadius(2.dp.toPx()),
-        )
-
-        // Middle Mint/Teal Book
-        drawRoundRect(
-            color = Color(0xFF4A8B71),
-            topLeft = Offset(w * 0.32f, h * 0.56f),
-            size = Size(w * 0.56f, h * 0.16f),
-            cornerRadius = CornerRadius(4.dp.toPx()),
-        )
-        drawRoundRect(
-            color = Color(0xFFFAF5EA),
-            topLeft = Offset(w * 0.37f, h * 0.595f),
-            size = Size(w * 0.48f, h * 0.09f),
-            cornerRadius = CornerRadius(2.dp.toPx()),
-        )
-
-        // Top Navy Book
-        drawRoundRect(
-            color = DeepNavy,
-            topLeft = Offset(w * 0.36f, h * 0.40f),
-            size = Size(w * 0.48f, h * 0.15f),
-            cornerRadius = CornerRadius(4.dp.toPx()),
-        )
-        drawRoundRect(
-            color = Color(0xFFFAF5EA),
-            topLeft = Offset(w * 0.41f, h * 0.435f),
-            size = Size(w * 0.40f, h * 0.08f),
-            cornerRadius = CornerRadius(2.dp.toPx()),
-        )
-
-        // Graduation Cap on top
-        val capPath = Path().apply {
-            moveTo(w * 0.60f, h * 0.08f)
-            lineTo(w * 0.87f, h * 0.22f)
-            lineTo(w * 0.60f, h * 0.34f)
-            lineTo(w * 0.33f, h * 0.22f)
-            close()
-        }
-        drawPath(capPath, color = DeepNavy)
-        drawRoundRect(
-            color = Color(0xFF17365F),
-            topLeft = Offset(w * 0.47f, h * 0.27f),
-            size = Size(w * 0.26f, h * 0.12f),
-            cornerRadius = CornerRadius(3.dp.toPx()),
-        )
-        drawLine(
-            color = ChampagneGold,
-            start = Offset(w * 0.83f, h * 0.22f),
-            end = Offset(w * 0.83f, h * 0.38f),
-            strokeWidth = 2.dp.toPx(),
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = ChampagneGold,
-            radius = 2.5.dp.toPx(),
-            center = Offset(w * 0.83f, h * 0.39f),
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.2.dp, ChampagneGold.copy(alpha = 0.75f)),
+        shadowElevation = 3.dp,
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.img_editorial_desk_banner),
+            contentDescription = tr("مكتب أكاديمي احترافي", "Editorial Academic Desk"),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
         )
     }
 }
@@ -573,7 +443,7 @@ fun LuxuryEmptyState(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_empty_classroom_1797025251146),
+                painter = painterResource(id = R.drawable.img_grading_studio),
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

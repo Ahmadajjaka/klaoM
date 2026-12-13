@@ -40,9 +40,19 @@ data class GeneratedExamResult(
     val questions: List<GeneratedExamQuestion>,
 )
 
+data class ReferenceAnswerItem(
+    val questionNumber: Int,
+    val questionSummary: String,
+    val officialAnswer: String,
+    val rubric: String,
+    val maxPoints: Double,
+)
+
 data class GradedQuestionItem(
     val questionNumber: Int,
     val extractedAnswer: String,
+    val officialAnswerSummary: String = "",
+    val matchStatus: String = "PARTIAL", // CORRECT, PARTIAL, INCORRECT, MISSING
     val suggestedPoints: Double,
     val maxPoints: Double,
     val confidencePercent: Int,
@@ -132,7 +142,17 @@ interface AiProvider {
         numeralStyle: String = "WESTERN",
         templateBlueprint: String = "",
         templateHeader: String = "",
+        templateSampleText: String = "",
     ): GeneratedExamResult
+
+    suspend fun extractReferenceAnswerKey(
+        textInput: String,
+        bitmaps: List<Bitmap>,
+        examTitle: String,
+        maxScore: Double,
+        ocrModelId: String = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
+        chatModelId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
+    ): List<ReferenceAnswerItem>
 
     suspend fun gradePaper(
         paperBitmap: Bitmap,
@@ -141,6 +161,7 @@ interface AiProvider {
         maxScore: Double,
         allowAlternativePhrasing: Boolean,
         ocrModelId: String = MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID,
+        chatModelId: String = MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID,
     ): AiGradingResult
 
     suspend fun scanDocumentOcr(
@@ -182,7 +203,7 @@ class HybridAiEngine(
 
     private val chatSystemPrompt = """
         أنت «مُعلِّم PRO»، مساعد تعليمي احترافي للمدرسين والمعلمات في جميع المراحل (الابتدائية، الإعدادية، الثانوية، المهنية، الجامعية).
-        - أجب باللغة التي يكتب بها المدرس (العربية الفصحى التربوية الواضحة أو الإنجليزية).
+        - أجب باللغة التي يكتب بها المدرس (العربية الفصحى التربوية الواضحة أو الإنجليزية أو الفرنسية).
         - نظّم إجاباتك بعناوين واضحة ونقاط عملية وأزمنة مقترحة للأنشطة عند تحضير الدروس.
         - التزم الدقة العلمية والتربوية الصارمة: لا تخترع أرقام صفحات رسمية أو مراجع أو نصوص كتب غير متاحة لك.
         - إذا لم يزودك المدرس بنص المرجع الرسمي، اذكر بوضوح في ختام الإجابة: «ملاحظة: هذا المحتوى مقترح تربوياً للاستئناس والتعديل وفق كتاب المنهاج المعتمد».
@@ -201,11 +222,11 @@ class HybridAiEngine(
 
         val tier = when {
             totalRamGb >= 8.0 && freeStorageGb >= 4.0 && abi.contains("arm64") ->
-                "متوافق مع النماذج المحلية + Groq AI Gateway"
+                "متوافق مع النماذج المحلية + Groq Cloud API (فائق السرعة)"
             totalRamGb >= 4.0 && freeStorageGb >= 2.0 ->
-                "متوافق مع القوالب المحلية + Groq AI Gateway"
+                "متوافق مع القوالب المحلية + Groq API المباشر"
             else ->
-                "يُوصى بمحرك Groq AI Gateway + القوالب المحلية"
+                "يُوصى بمحرك Groq API السريع + القوالب المحلية"
         }
 
         return DeviceAiReadiness(
@@ -251,26 +272,22 @@ class HybridAiEngine(
                     return@flow
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Local LLM failed; evaluating MAMO AI Gateway: ${e.message}")
+                Log.w(TAG, "Local LLM failed; evaluating Groq API: ${e.message}")
                 if (offlineOnly || !allowCloudFallback || !gatewayClient.isNetworkAvailable()) {
                     throw e
                 }
             }
         }
 
-        // 2. CLOUD CHAT: Always honor the model selected in Groq Model Center.
-        // Route this cloud chat path only through the selected Groq model.
+        // 2. GROQ CLOUD API (100% Groq — Zero Gemini)
         if (offlineOnly || !allowCloudFallback) {
             emit(buildHonestOfflineTemplate(taskCategory, userPrompt))
             return@flow
         }
 
         if (!gatewayClient.isNetworkAvailable()) {
-            throw GatewayCallException(
-                message = "لا يوجد اتصال بالإنترنت للوصول إلى خادم Groq. تحقق من الشبكة ثم أعد المحاولة.",
-                failedModelId = gatewayModelId,
-                suggestedModelId = null,
-            )
+            emit(buildHonestOfflineTemplate(taskCategory, userPrompt))
+            return@flow
         }
 
         val fullSystem = buildString {
@@ -278,19 +295,23 @@ class HybridAiEngine(
             if (systemContext.isNotBlank()) appendLine("سياق المدرس والمنهاج: $systemContext")
             append("نوع المهمة المطلوبة: $taskCategory")
         }
+
         val messages = buildList {
             add("system" to fullSystem)
-            history.takeLast(20).forEach { (role, content) ->
-                add((if (role == "model" || role == "assistant") "assistant" else "user") to content)
+            history.takeLast(12).forEach { (role, content) ->
+                val normalizedRole = if (role == "user") "user" else "assistant"
+                add(normalizedRole to content)
             }
             add("user" to userPrompt)
         }
 
-        val (reply, actualModel) = gatewayClient.chat(
-            modelId = gatewayModelId,
+        val chosenModel = gatewayModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+        val (reply, _) = gatewayClient.chat(
+            modelId = chosenModel,
             messages = messages,
+            temperature = 0.65,
+            maxTokens = 2500,
         )
-        Log.i(TAG, "MAMO AI chat completed via Groq model: $actualModel")
         emit(reply)
     }
 
@@ -314,19 +335,17 @@ class HybridAiEngine(
         numeralStyle: String,
         templateBlueprint: String,
         templateHeader: String,
+        templateSampleText: String,
     ): GeneratedExamResult {
         val langEnum = QuestionLanguage.fromCode(questionLanguage)
         val numEnum = NumeralStyle.fromCode(numeralStyle)
         val langNumInstruction = NumeralFormatter.buildLanguageAndNumeralPromptInstruction(langEnum, numEnum)
-        val templateSection = if (templateBlueprint.isNotBlank() || templateHeader.isNotBlank()) {
-            """
-            - قالب الامتحان المطلوب تقليد أسلوبه وهيكله بدقة:
-              * الترويسة المرجعية: ${templateHeader.ifBlank { "قياسية" }}
-              * مخطط الأسلوب والهيكل: $templateBlueprint
-            """.trimIndent()
-        } else {
-            ""
-        }
+
+        val templateSection = buildFewShotTemplateSection(
+            templateHeader = templateHeader,
+            templateBlueprint = templateBlueprint,
+            templateSampleText = templateSampleText,
+        )
 
         val prompt = """
             أنشئ ورقة امتحان أكاديمية احترافية وفق المعطيات التالية بدقة تامة:
@@ -349,40 +368,116 @@ class HybridAiEngine(
             {"title":"...","instructions":"...","questions":[{"number":1,"type":"...","text":"...","options":["...","...","...","..."],"correctAnswer":"...","rubric":"...","points":5.0}]}
         """.trimIndent()
 
-        // Use on-device inference only when the user explicitly selects offline-only mode.
-        if (offlineOnly || !allowCloudFallback) {
-            val activeLocal = dao.getActiveLocalModel()
-            if (activeLocal != null && activeLocal.localFilePath.isNotBlank() && java.io.File(activeLocal.localFilePath).exists()) {
+        // 1. LOCAL-FIRST
+        val activeLocal = dao.getActiveLocalModel()
+        if (activeLocal != null && activeLocal.localFilePath.isNotBlank() && java.io.File(activeLocal.localFilePath).exists()) {
+            try {
                 val raw = localLlmRunner.generateOnce(activeLocal.localFilePath, prompt)
                 val extracted = extractJsonObject(raw)
-                    ?: throw IllegalStateException("لم يُرجع النموذج المحلي JSON صالحاً لإنشاء الامتحان.")
-                return parseExamJson(extracted, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
+                if (extracted != null) {
+                    return parseExamJson(extracted, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Local LLM exam generation failed; checking Groq API: ${e.message}")
+                if (offlineOnly || !allowCloudFallback || !gatewayClient.isNetworkAvailable()) {
+                    throw e
+                }
             }
-            throw IllegalStateException("الوضع المحلي فقط مفعّل ولا يوجد نموذج محلي نشط. فعّل الذكاء السحابي أو ابنِ الامتحان من بنك الأسئلة.")
         }
-        if (!gatewayClient.isNetworkAvailable()) {
-            throw GatewayCallException(
-                message = "لا يوجد اتصال بالإنترنت للوصول إلى Groq لإنشاء الامتحان.",
-                failedModelId = gatewayModelId,
-                suggestedModelId = null,
+
+        // 2. GROQ CLOUD API
+        if (offlineOnly || !allowCloudFallback) {
+            throw IllegalStateException(
+                "الوضع المحلي فقط مفعّل ولا يوجد نموذج محلي نشط. فعّل الذكاء السحابي أو ابنِ الامتحان من بنك الأسئلة."
             )
         }
-        val (rawJson, actualModel) = gatewayClient.chat(
-            modelId = gatewayModelId,
+        val chosenModel = gatewayModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+        val (rawReply, _) = gatewayClient.chat(
+            modelId = chosenModel,
             messages = listOf(
-                "system" to "أنت مولّد امتحانات أكاديمية. أخرج JSON صالحاً فقط دون Markdown أو شرح خارجي.",
+                "system" to "أنت مصمم امتحانات أكاديمية خبير. أعد دائماً JSON صالح فقط مطابق تماماً للمخطط المطلوب. عند وجود قالب مرفوع من المدرس، قلّد أسلوبه وترتيبه وصياغته بحرفية تامة.",
                 "user" to prompt,
             ),
-            temperature = 0.2,
-            maxTokens = 6000,
+            temperature = 0.45,
+            maxTokens = 4096,
+            responseFormatJson = true,
         )
-        val jsonObj = extractJsonObject(rawJson)
-            ?: throw GatewayCallException(
-                message = "لم يُرجع نموذج Groq ($actualModel) بنية JSON صالحة للامتحان. أعد المحاولة أو اختر نموذجاً آخر.",
-                failedModelId = actualModel.ifBlank { gatewayModelId },
-                suggestedModelId = null,
-            )
+        val jsonObj = extractJsonObject(rawReply)
+            ?: throw IllegalStateException("أعاد خادم Groq نصاً غير قابل للقراءة كـ JSON عند توليد الامتحان.")
         return parseExamJson(jsonObj, subject, grade, selectedTypes, totalScore, questionCount, numEnum)
+    }
+
+    override suspend fun extractReferenceAnswerKey(
+        textInput: String,
+        bitmaps: List<Bitmap>,
+        examTitle: String,
+        maxScore: Double,
+        ocrModelId: String,
+        chatModelId: String,
+    ): List<ReferenceAnswerItem> {
+        val combinedText = buildString {
+            if (textInput.isNotBlank()) {
+                appendLine(textInput.trim())
+            }
+            if (bitmaps.isNotEmpty()) {
+                val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
+                val ocrPrompt = """
+                    أنت قارئ نماذج امتحانات وحلول رسمية عالية الدقة.
+                    استخرج من هذه الصورة كامل الأسئلة والحلول النموذجية المرجعية وتوزيع العلامات إن وجد، بالترتيب وبدون اختصار أو اختلاق.
+                """.trimIndent()
+                bitmaps.take(4).forEachIndexed { idx, bmp ->
+                    val (ocrText, _) = gatewayClient.ocrWithVision(
+                        bitmap = bmp,
+                        promptText = ocrPrompt,
+                        modelId = chosenOcr,
+                        temperature = 0.0,
+                        maxTokens = 2500,
+                    )
+                    if (ocrText.isNotBlank()) {
+                        appendLine("--- صفحة المرجع ${idx + 1} ---")
+                        appendLine(ocrText.trim())
+                    }
+                }
+            }
+        }.trim()
+
+        if (combinedText.isBlank()) {
+            throw IllegalStateException("لم يُعثر على نص أو صور للامتحان المرجعي وحله النموذجي.")
+        }
+
+        val structuringPrompt = """
+            حلل نص الامتحان الرسمي وحله النموذجي التالي للامتحان «$examTitle» (الدرجة العظمى الكلية: $maxScore):
+
+            [النص المرجعي والحل النموذجي]
+            ${combinedText.take(9000)}
+
+            حوّل كل سؤال وحله الرسمي إلى مصفوفة JSON منظمة بدقة:
+            - questionNumber: رقم السؤال (1، 2، 3...)
+            - questionSummary: نص السؤال أو ملخصه الواضح
+            - officialAnswer: الحل النموذجي الدقيق المعتمد من المدرس
+            - rubric: شروط توزيع العلامة والخطوات المطلوبة لنيل الدرجة الكاملة
+            - maxPoints: العلامة العظمى للسؤال (تأكد أن مجموعها منطقي ومتوافق مع $maxScore)
+
+            أعد كائن JSON فقط بالشكل التالي:
+            {"items":[{"questionNumber":1,"questionSummary":"...","officialAnswer":"...","rubric":"...","maxPoints":5.0}]}
+        """.trimIndent()
+
+        val chosenChat = chatModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+        val (reply, _) = gatewayClient.chat(
+            modelId = chosenChat,
+            messages = listOf(
+                "system" to "أنت منسق حلول امتحانات رسمية. أعد JSON صالحاً فقط.",
+                "user" to structuringPrompt,
+            ),
+            temperature = 0.1,
+            maxTokens = 3200,
+            responseFormatJson = true,
+        )
+        val parsed = parseReferenceAnswerKeyJson(reply, maxScore)
+        if (parsed.isEmpty()) {
+            throw IllegalStateException("تعذر استخراج أسئلة منظمة من الحل النموذجي المرفق.")
+        }
+        return parsed
     }
 
     override suspend fun gradePaper(
@@ -392,35 +487,68 @@ class HybridAiEngine(
         maxScore: Double,
         allowAlternativePhrasing: Boolean,
         ocrModelId: String,
+        chatModelId: String,
     ): AiGradingResult {
-        val prompt = """
-            أنت مساعد تصحيح أوراق امتحانات وقراءة نصوص OCR للمدرس. افحص صورة ورقة الإجابة المرفقة بدقة:
+        val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
+        val chosenChat = chatModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+
+        // PASS 1: Faithful Groq Vision Transcription (OCR only, no guessing)
+        val ocrPrompt = """
+            أنت محرك OCR دقيق مخصص لقراءة أوراق إجابات الطلاب (مطبوعة أو بخط اليد) للامتحان: «$examTitle».
+            استخرج جميع إجابات الطالب حرفياً مع أرقام الأسئلة كما تظهر في الورقة.
+            - إذا كانت هناك كلمة أو رقم غير واضح، اكتب بجانبه [غير واضح].
+            - إذا كان السؤال متروكاً فارغاً اكتب [إجابة مفقودة / فارغ].
+            أخرج النص المستخرج الكامل مرتباً حسب الأسئلة بدون تعليقات إضافية.
+        """.trimIndent()
+
+        val (studentTranscript, _) = gatewayClient.ocrWithVision(
+            bitmap = paperBitmap,
+            promptText = ocrPrompt,
+            modelId = chosenOcr,
+            temperature = 0.0,
+            maxTokens = 2600,
+        )
+
+        // PASS 2: Strict Side-by-Side Comparison against Reference Official Answer Key
+        val comparisonPrompt = """
+            أنت مدقق تصحيح امتحانات أكاديمي دقيق. قارن بدقة تامة إجابات الطالب المستخرجة أدناه مع الامتحان والحل النموذجي الرسمي المرفق سؤالاً بسؤال:
+
             - عنوان الامتحان: $examTitle
             - العلامة العظمى الكلية: $maxScore
-            - نموذج الإجابة وسلّم التصحيح المرجعي:
-            ${answerKey.ifBlank { "لم يحدد المدرس نموذج إجابة تفصيلياً؛ قيّم وضوح وصحة الإجابات علمياً واقترح توزيعاً عادلاً على العلامة العظمى $maxScore مع طلب مراجعة المدرس." }}
-            - قبول الصياغة البديلة الصحيحة: ${if (allowAlternativePhrasing) "نعم، لا تعتبر اختلاف الصياغة خطأ طالما المعنى العلمي صحيح." else "التزم بصياغة النموذج بدقة."}
-            - ضوابط إلزامية:
-              1) استخرج النص المطبوع أو اليدوي بأمانة (OCR) دون اختلاق.
-              2) لا تدّعِ دقة قراءة 100% للخط اليدوي (اجعل overallConfidencePercent واقعياً مثلاً بين 55 و94).
-              3) حدد أي إجابة غير واضحة أو ناقصة بـ needsTeacherReview = true.
-              4) هذه الدرجة مقترحة فقط وتخضع لموافقة المدرس الإلزامية.
+            - قبول الصياغة البديلة الصحيحة علمياً: ${if (allowAlternativePhrasing) "نعم، اقبل الصياغة المكافئة علمياً ومنطوقياً ولا تحسم عليها." else "التزم بالحل النموذجي الحرفي بدقة."}
 
-            أعد النتيجة بصيغة JSON صالحة فقط بدون أي نص خارج JSON بالشكل:
+            [نموذج الامتحان والحل الرسمي وسلّم العلامات]
+            ${answerKey.ifBlank { "لم يزوّد المدرس نموذج حل مرجعي محدد؛ قيّم صحة الإجابات علمياً واقترح توزيعاً عادلاً مع تفعيل المراجعة البشرية." }}
+
+            [إجابات الطالب المستخرجة من ورقته (OCR)]
+            ${studentTranscript.take(6500)}
+
+            قواعد المقارنة الإلزامية:
+            1) قارن كل سؤال على حدة:
+               - "CORRECT": إجابة الطالب مطابقة تماماً للحل النموذجي أو صحيحة بالكامل.
+               - "PARTIAL": جزء من الخطوات أو الفكرة صحيح وجزء ناقص/خاطئ (امنح درجة جزئية عادلة).
+               - "INCORRECT": الإجابة مخالفة علمياً أو رقمياً للحل النموذجي.
+               - "MISSING": لم يجب الطالب عن هذا السؤال.
+            2) أعد overallConfidencePercent واقعياً للخط اليدوي (بين 55 و 95).
+            3) ضع needsTeacherReview = true لأي خط غير واضح أو إجابة جزئية.
+
+            أعد كائن JSON صالحاً فقط بالشكل التالي:
             {
               "fullExtractedText": "...",
-              "overallConfidencePercent": 82,
-              "totalSuggestedScore": 15.0,
+              "overallConfidencePercent": 84,
+              "totalSuggestedScore": 16.5,
               "missingAnswersSummary": "...",
               "errorHighlights": "...",
               "alternativeAnswerNote": "...",
               "items": [
                 {
                   "questionNumber": 1,
+                  "officialAnswerSummary": "...",
                   "extractedAnswer": "...",
+                  "matchStatus": "CORRECT",
                   "suggestedPoints": 5.0,
                   "maxPoints": 5.0,
-                  "confidencePercent": 85,
+                  "confidencePercent": 88,
                   "feedback": "...",
                   "needsTeacherReview": false
                 }
@@ -428,49 +556,21 @@ class HybridAiEngine(
             }
         """.trimIndent()
 
-        if (!gatewayClient.isNetworkAvailable()) {
-            throw IllegalStateException("لا يوجد اتصال بالإنترنت لتحليل ورقة الإجابة.")
-        }
-
-        val (rawJson, actualModel) = gatewayClient.ocrWithVision(
-            bitmap = paperBitmap,
-            promptText = "$prompt\n\nأخرج JSON صالحاً فقط دون Markdown.",
-            modelId = ocrModelId,
+        val (comparisonRaw, _) = gatewayClient.chat(
+            modelId = chosenChat,
+            messages = listOf(
+                "system" to "أنت مدقق امتحانات موضوعي تقارن إجابات الطلاب بالحل الرسمي وتعيد JSON صالحاً فقط.",
+                "user" to comparisonPrompt,
+            ),
             temperature = 0.1,
-            maxTokens = 6000,
+            maxTokens = 3600,
+            responseFormatJson = true,
         )
-        val root = extractJsonObject(rawJson)
-            ?: throw GatewayCallException(
-                message = "لم يُرجع نموذج Groq Vision ($actualModel) نتيجة تصحيح بصيغة JSON صالحة.",
-                failedModelId = actualModel.ifBlank { ocrModelId },
-                suggestedModelId = null,
-            )
 
-        val itemsArr = root.optJSONArray("items") ?: JSONArray()
-        val items = (0 until itemsArr.length()).map { i ->
-            val obj = itemsArr.getJSONObject(i)
-            GradedQuestionItem(
-                questionNumber = obj.optInt("questionNumber", i + 1),
-                extractedAnswer = obj.optString("extractedAnswer", ""),
-                suggestedPoints = obj.optDouble("suggestedPoints", 0.0),
-                maxPoints = obj.optDouble("maxPoints", 0.0),
-                confidencePercent = obj.optInt("confidencePercent", 75).coerceIn(0, 98),
-                feedback = obj.optString("feedback", ""),
-                needsTeacherReview = obj.optBoolean("needsTeacherReview", true),
-            )
-        }
-        val suggestedTotal = root.optDouble("totalSuggestedScore", items.sumOf { it.suggestedPoints })
-            .coerceIn(0.0, maxScore)
-
-        return AiGradingResult(
-            fullExtractedText = root.optString("fullExtractedText", ""),
-            overallConfidencePercent = root.optInt("overallConfidencePercent", 78).coerceIn(0, 98),
-            totalSuggestedScore = suggestedTotal,
+        return parseComparisonGradingJson(
+            rawReply = comparisonRaw,
+            fallbackTranscript = studentTranscript,
             maxScore = maxScore,
-            missingAnswersSummary = root.optString("missingAnswersSummary", "لا توجد أسئلة ناقصة مرصودة"),
-            errorHighlights = root.optString("errorHighlights", ""),
-            alternativeAnswerNote = root.optString("alternativeAnswerNote", ""),
-            items = items,
         )
     }
 
@@ -480,6 +580,7 @@ class HybridAiEngine(
         ocrModelId: String,
     ): DocumentOcrResult {
         val start = System.currentTimeMillis()
+        val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
         val ocrPrompt = """
             أنت محرك OCR احترافي فائق الدقة للمناهج والكتب والمستندات التعليمية (Groq Vision OCR).
             نوع المستند المطلوب مسحه: $scanModeLabel
@@ -491,19 +592,12 @@ class HybridAiEngine(
             4) أخرج النص المستخرج مباشرة ومنظماً وجاهزاً للنسخ والطباعة.
         """.trimIndent()
 
-        if (!gatewayClient.isNetworkAvailable()) {
-            throw GatewayCallException(
-                message = "لا يوجد اتصال بالإنترنت للوصول إلى Groq OCR.",
-                failedModelId = ocrModelId,
-                suggestedModelId = null,
-            )
-        }
         val (text, modelUsed) = gatewayClient.ocrWithVision(
             bitmap = documentBitmap,
             promptText = ocrPrompt,
-            modelId = ocrModelId,
+            modelId = chosenOcr,
             temperature = 0.0,
-            maxTokens = 6000,
+            maxTokens = 2600,
         )
         return DocumentOcrResult(
             extractedText = text,
@@ -520,24 +614,27 @@ class HybridAiEngine(
         chatModelId: String,
     ): LearnedTemplateBlueprint {
         var usedVision = false
+        val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
+        val chosenChat = chatModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+
         val combinedText = buildString {
             if (!sampleText.isNullOrBlank()) {
                 appendLine(sampleText.trim())
             }
-            if (sampleBitmaps.isNotEmpty() && gatewayClient.isNetworkAvailable()) {
+            if (sampleBitmaps.isNotEmpty() && gatewayClient.isNetworkAvailable() && gatewayClient.hasConfiguredApiKey()) {
                 usedVision = true
                 val ocrPrompt = """
-                    افحص صورة نموذج الامتحان المرفقة واستخرج ما يلي بدقة:
-                    1) النص الكامل الظاهر في النموذج (الترويسة، التعليمات، صيغ الأسئلة، توزيع الدرجات، التذييل).
-                    2) وصف دقيق لتنسيق الورقة: لغة الأسئلة، نوع الأرقام (1 2 3 أم ١ ٢ ٣)، أسلوب الترقيم وتقسيم الأقسام.
+                    افحص صورة نموذج الامتحان المرفقة واستخرج ما يلي بدقة تامة:
+                    1) النص الكامل الظاهر في النموذج (الترويسة، التعليمات، صيغ الأسئلة، تقسيم الأقسام، توزيع الدرجات، التذييل).
+                    2) وصف دقيق لتنسيق الورقة: لغة الأسئلة، نوع الأرقام (1 2 3 أم ١ ٢ ٣)، أسلوب الترقيم (س1 / أولاً / Q1).
                 """.trimIndent()
-                sampleBitmaps.take(2).forEachIndexed { idx, bmp ->
+                sampleBitmaps.take(4).forEachIndexed { idx, bmp ->
                     val (ocrReply, _) = gatewayClient.ocrWithVision(
                         bitmap = bmp,
                         promptText = ocrPrompt,
-                        modelId = ocrModelId,
+                        modelId = chosenOcr,
                         temperature = 0.0,
-                        maxTokens = 5000,
+                        maxTokens = 2400,
                     )
                     if (ocrReply.isNotBlank()) {
                         appendLine("--- صفحة ${idx + 1} ---")
@@ -552,37 +649,40 @@ class HybridAiEngine(
         }
 
         val analysisPrompt = """
-            أنت خبير تحليل قوالب الامتحانات. حلل النموذج التعليمي التالي (الملف: $fileName) ليستطيع الذكاء الاصطناعي تقليد أسلوبه وهيكله عند صناعة امتحانات جديدة مطابقة له تماماً:
+            أنت خبير تحليل قوالب الامتحانات العالمية. حلل النموذج التالي (الملف: $fileName) ليستطيع الذكاء الاصطناعي استنساخ أسلوبه وهيكله وترقيمه بدقة متناهية:
 
             [نص النموذج المستخرج]
-            ${combinedText.take(6000)}
+            ${combinedText.take(7500)}
 
-            استخرج الحقول التالية بدقة:
-            - suggestedName: اسم مقترح واضح للقالب
-            - category: التصنيف (وزاري / جامعي / لغات / علمي / مخصص)
-            - questionLanguage: AR أو EN أو FR أو BILINGUAL
-            - numeralStyle: WESTERN أو EASTERN_ARABIC
-            - headerStructure: شكل الترويسة ومعلومات الطالب المستنتجة
-            - footerStructure: شكل التذييل إن وجد
-            - blueprintPrompt: وصف تعليمي تفصيلي لأسلوب تقسيم الأقسام ونوعية الصياغة وتوزيع العلامات والترقيم لتقليده في الامتحانات الجديدة
-            - detectedQuestionTypesCsv: أنواع الأسئلة مفصولة بفاصلة
+            أعد كائن JSON فقط بالحقول التالية:
+            {
+              "suggestedName": "...",
+              "category": "وزاري أو جامعي أو لغات أو علمي أو مخصص",
+              "questionLanguage": "AR أو EN أو FR أو BILINGUAL",
+              "numeralStyle": "WESTERN أو EASTERN_ARABIC",
+              "headerStructure": "شكل الترويسة وحقول اسم الطالب/الشعبة/الدرجة/الزمن",
+              "footerStructure": "التذييل إن وجد",
+              "blueprintPrompt": "وصف تفصيلي لتنسيق الأقسام، صياغة رأس السؤال، توزيع العلامات، وشكل الترقيم الواجب تقليده حرفياً",
+              "detectedQuestionTypesCsv": "أنواع الأسئلة مفصولة بفاصلة"
+            }
         """.trimIndent()
 
         val analyzedJson = try {
-            if (gatewayClient.isNetworkAvailable()) {
-                val (raw, _) = gatewayClient.chat(
-                    modelId = chatModelId,
+            if (gatewayClient.isNetworkAvailable() && gatewayClient.hasConfiguredApiKey()) {
+                val (reply, _) = gatewayClient.chat(
+                    modelId = chosenChat,
                     messages = listOf(
-                        "system" to "أنت محلل قوالب امتحانات. أخرج JSON صالحاً فقط دون Markdown.",
-                        "user" to "$analysisPrompt\n\nأخرج JSON فقط بالمفاتيح: suggestedName, category, questionLanguage, numeralStyle, headerStructure, footerStructure, blueprintPrompt, detectedQuestionTypesCsv.",
+                        "system" to "أنت محلل هياكل امتحانات. أعد JSON صالحاً فقط.",
+                        "user" to analysisPrompt,
                     ),
-                    temperature = 0.1,
-                    maxTokens = 3000,
+                    temperature = 0.2,
+                    maxTokens = 2000,
+                    responseFormatJson = true,
                 )
-                extractJsonObject(raw)
+                extractJsonObject(reply)
             } else null
         } catch (e: Exception) {
-            Log.w(TAG, "Groq template analysis failed, falling back to local heuristic: ${e.message}")
+            Log.w(TAG, "Groq template structuring failed, falling back to local heuristic: ${e.message}")
             null
         }
 
@@ -596,7 +696,7 @@ class HybridAiEngine(
                 footerStructure = analyzedJson.optString("footerStructure", ""),
                 blueprintPrompt = analyzedJson.optString("blueprintPrompt").ifBlank { "تقليد هيكل وصياغة النموذج المرجعي: ${combinedText.take(500)}" },
                 detectedQuestionTypesCsv = analyzedJson.optString("detectedQuestionTypesCsv", "اختيار من متعدد,أسئلة قصيرة"),
-                extractedSampleText = combinedText.take(6000),
+                extractedSampleText = combinedText.take(7500),
                 usedVisionOcr = usedVision,
             )
         }
@@ -618,13 +718,9 @@ class HybridAiEngine(
         ocrModelId: String,
         chatModelId: String,
     ): PageExtractionResult {
-        if (!gatewayClient.isNetworkAvailable()) {
-            throw GatewayCallException(
-                message = "لا يوجد اتصال بالإنترنت للوصول إلى Groq لاستخراج أسئلة الصفحة $pageNumber.",
-                failedModelId = chatModelId,
-                suggestedModelId = null,
-            )
-        }
+        val chosenOcr = ocrModelId.ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
+        val chosenChat = chatModelId.ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
+
         val pageContent = if (!cachedPageText.isNullOrBlank()) {
             cachedPageText
         } else {
@@ -637,9 +733,9 @@ class HybridAiEngine(
             val (ocrText, _) = gatewayClient.ocrWithVision(
                 bitmap = bmp,
                 promptText = ocrPrompt,
-                modelId = ocrModelId,
+                modelId = chosenOcr,
                 temperature = 0.0,
-                maxTokens = 6000,
+                maxTokens = 2500,
             )
             ocrText
         }
@@ -660,29 +756,29 @@ class HybridAiEngine(
 
             - المادة والصف: $subject - $gradeLevel
             - الأفكار المطلوب التركيز عليها في هذه الصفحة: $focusStr
-            - أنواع الأسئلة المطلوبة (بما في ذلك أتمتة / كتابية / أسئلة حول الرسومات والأشكال): $typesStr
+            - أنواع الأسئلة المطلوبة: $typesStr
             - عدد الأسئلة المطلوب استخراجها من هذه الصفحة: $questionCount
             $langNumRule
 
             [محتوى صفحة $pageNumber والرسومات المستخرجة منها]
             ${pageContent.take(6500)}
+
+            أعد JSON فقط بالشكل التالي:
+            {"questions":[{"focusIdea":"...","type":"...","text":"...","options":["..."],"correctAnswer":"...","rubric":"...","points":2.0,"hasDiagramContext":false}]}
         """.trimIndent()
 
-        val (rawQuestions, actualModel) = gatewayClient.chat(
-            modelId = chatModelId,
+        val (reply, _) = gatewayClient.chat(
+            modelId = chosenChat,
             messages = listOf(
-                "system" to "أنت خبير استخراج أسئلة تعليمية. أخرج JSON صالحاً فقط دون Markdown أو نص خارجي.",
-                "user" to "$extractPrompt\n\nأخرج JSON فقط بالمفتاح questions، وكل سؤال يحوي focusIdea,type,text,options,correctAnswer,rubric,points,hasDiagramContext.",
+                "system" to "أنت مستخرج أسئلة دقيقة من الكتب. أعد JSON صالحاً فقط.",
+                "user" to extractPrompt,
             ),
-            temperature = 0.2,
-            maxTokens = 6000,
+            temperature = 0.35,
+            maxTokens = 3200,
+            responseFormatJson = true,
         )
-        val root = extractJsonObject(rawQuestions)
-            ?: throw GatewayCallException(
-                message = "لم يُرجع نموذج Groq ($actualModel) أسئلة بصيغة JSON صالحة للصفحة $pageNumber.",
-                failedModelId = actualModel.ifBlank { chatModelId },
-                suggestedModelId = null,
-            )
+        val root = extractJsonObject(reply)
+            ?: throw IllegalStateException("أعاد نموذج Groq تنسيقاً غير صالح لأسئلة الصفحة $pageNumber.")
 
         val arr = root.optJSONArray("questions") ?: JSONArray()
         val parsed = (0 until arr.length()).mapNotNull { idx ->
@@ -743,20 +839,9 @@ class HybridAiEngine(
             footerStructure = footerGuess,
             blueprintPrompt = "محاكاة هيكل وتنسيق النموذج المرجعي المستخلص (${lines.size} سطر): اتبع نفس تقسيم الترويسة، ترقيم الأسئلة، وطريقة عرض الدرجات.",
             detectedQuestionTypesCsv = "اختيار من متعدد,أسئلة قصيرة",
-            extractedSampleText = text.take(6000),
+            extractedSampleText = text.take(7500),
             usedVisionOcr = usedVision,
         )
-    }
-
-    private fun extractJsonObject(raw: String): JSONObject? {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        return try {
-            JSONObject(raw.substring(start, end + 1))
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun parseExamJson(
@@ -794,7 +879,7 @@ class HybridAiEngine(
         return """
             [الوضع المحلي دون إنترنت — قالب هيكلي جاهز للتعديل]
 
-            ملاحظة مهمة: لا يتوفر حالياً اتصال بالإنترنت (أو تم اختيار الوضع المحلي فقط دون تفعيل نموذج محلي على الجهاز). تم تجهيز هيكل عمل محلي سريع لتعبئته مباشرة:
+            ملاحظة مهمة: لا يتوفر حالياً اتصال بالإنترنت أو لم يتم تفعيل نموذج محلي على الجهاز. تم تجهيز هيكل عمل محلي سريع لتعبئته مباشرة:
 
             • المهمة: $taskCategory
             • الموضوع: $prompt
@@ -811,7 +896,113 @@ class HybridAiEngine(
             5) الواجب المنزلي (5 دقائق):
                - تعيين تمارين متدرجة من الكتاب المعتمد.
 
-            عند تفعيل الذكاء السحابي، تُنفّذ المهام عبر بوابة MAMO AI المتصلة بنماذج Groq.
+            عند توفر الإنترنت وضبط GROQ_API_KEY، يعمل المحرك مباشرة عبر Groq API.
         """.trimIndent()
+    }
+
+    companion object {
+        fun buildFewShotTemplateSection(
+            templateHeader: String,
+            templateBlueprint: String,
+            templateSampleText: String,
+        ): String {
+            if (templateBlueprint.isBlank() && templateHeader.isBlank() && templateSampleText.isBlank()) {
+                return ""
+            }
+            return buildString {
+                appendLine("- قالب الامتحان المطلوب تقليد أسلوبه وهيكله بدقة تامة (Few-Shot Exemplar):")
+                if (templateHeader.isNotBlank()) {
+                    appendLine("  * الترويسة المرجعية: $templateHeader")
+                }
+                if (templateBlueprint.isNotBlank()) {
+                    appendLine("  * مخطط الأسلوب والهيكل: $templateBlueprint")
+                }
+                if (templateSampleText.isNotBlank()) {
+                    appendLine("  * نموذج مرجعي حرفي مرفوع من المدرس (يجب محاكاة نفس تقسيم الأقسام، صياغة الأسئلة، الترقيم، وطريقة توزيع الدرجات):")
+                    appendLine("    \"\"\"")
+                    appendLine(templateSampleText.take(3600))
+                    appendLine("    \"\"\"")
+                }
+            }.trimEnd()
+        }
+
+        fun extractJsonObject(raw: String): JSONObject? {
+            val cleaned = raw
+                .replace("```json", "", ignoreCase = true)
+                .replace("```", "")
+                .trim()
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            return try {
+                JSONObject(cleaned.substring(start, end + 1))
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun parseReferenceAnswerKeyJson(rawReply: String, maxScore: Double): List<ReferenceAnswerItem> {
+            val root = extractJsonObject(rawReply) ?: return emptyList()
+            val arr = root.optJSONArray("items") ?: root.optJSONArray("questions") ?: return emptyList()
+            val list = (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val summary = obj.optString("questionSummary").ifBlank { obj.optString("question", "") }.trim()
+                val official = obj.optString("officialAnswer").ifBlank { obj.optString("answer", "") }.trim()
+                if (summary.isBlank() && official.isBlank()) return@mapNotNull null
+                ReferenceAnswerItem(
+                    questionNumber = obj.optInt("questionNumber", idx + 1),
+                    questionSummary = summary,
+                    officialAnswer = official,
+                    rubric = obj.optString("rubric", "").trim(),
+                    maxPoints = obj.optDouble("maxPoints", maxScore / arr.length().coerceAtLeast(1)).coerceAtLeast(0.5),
+                )
+            }
+            return list
+        }
+
+        fun parseComparisonGradingJson(
+            rawReply: String,
+            fallbackTranscript: String,
+            maxScore: Double,
+        ): AiGradingResult {
+            val root = extractJsonObject(rawReply) ?: JSONObject().apply {
+                put("fullExtractedText", fallbackTranscript)
+                put("overallConfidencePercent", 70)
+                put("totalSuggestedScore", 0.0)
+                put("missingAnswersSummary", "تعذر تحليل JSON، يرجى المراجعة اليدوية")
+                put("items", JSONArray())
+            }
+            val itemsArr = root.optJSONArray("items") ?: JSONArray()
+            val items = (0 until itemsArr.length()).map { i ->
+                val obj = itemsArr.getJSONObject(i)
+                val rawStatus = obj.optString("matchStatus", "PARTIAL").uppercase()
+                val safeStatus = if (rawStatus in setOf("CORRECT", "PARTIAL", "INCORRECT", "MISSING")) rawStatus else "PARTIAL"
+                GradedQuestionItem(
+                    questionNumber = obj.optInt("questionNumber", i + 1),
+                    extractedAnswer = obj.optString("extractedAnswer", ""),
+                    officialAnswerSummary = obj.optString("officialAnswerSummary", ""),
+                    matchStatus = safeStatus,
+                    suggestedPoints = obj.optDouble("suggestedPoints", 0.0).coerceAtLeast(0.0),
+                    maxPoints = obj.optDouble("maxPoints", 0.0).coerceAtLeast(0.0),
+                    confidencePercent = obj.optInt("confidencePercent", 75).coerceIn(0, 98),
+                    feedback = obj.optString("feedback", ""),
+                    needsTeacherReview = obj.optBoolean("needsTeacherReview", safeStatus != "CORRECT"),
+                )
+            }
+            val computedSum = items.sumOf { it.suggestedPoints }
+            val suggestedTotal = root.optDouble("totalSuggestedScore", computedSum)
+                .coerceIn(0.0, maxScore.coerceAtLeast(0.0))
+
+            return AiGradingResult(
+                fullExtractedText = root.optString("fullExtractedText", "").ifBlank { fallbackTranscript },
+                overallConfidencePercent = root.optInt("overallConfidencePercent", 78).coerceIn(0, 98),
+                totalSuggestedScore = suggestedTotal,
+                maxScore = maxScore,
+                missingAnswersSummary = root.optString("missingAnswersSummary", "لا توجد أسئلة ناقصة مرصودة"),
+                errorHighlights = root.optString("errorHighlights", ""),
+                alternativeAnswerNote = root.optString("alternativeAnswerNote", ""),
+                items = items,
+            )
+        }
     }
 }

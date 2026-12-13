@@ -136,12 +136,15 @@ class MoallemUnitTest {
 
     @Test
     fun mamoGatewayProtocol_exposesExpectedEndpointsAndVerifiedCatalog() {
-        assertEquals("https://bav.ghifaramamo.workers.dev", com.example.core.MamoGatewayProtocol.BASE_URL)
-        assertEquals("https://bav.ghifaramamo.workers.dev/chat", com.example.core.MamoGatewayProtocol.CHAT_URL)
-        assertEquals("https://bav.ghifaramamo.workers.dev/health", com.example.core.MamoGatewayProtocol.HEALTH_URL)
-        assertEquals("https://bav.ghifaramamo.workers.dev/models", com.example.core.MamoGatewayProtocol.MODELS_URL)
+        assertEquals("https://api.groq.com/openai/v1", com.example.core.MamoGatewayProtocol.BASE_URL)
+        assertEquals("https://api.groq.com/openai/v1/chat/completions", com.example.core.MamoGatewayProtocol.CHAT_URL)
+        assertEquals("https://api.groq.com/openai/v1/models", com.example.core.MamoGatewayProtocol.MODELS_URL)
         assertEquals("openai/gpt-oss-120b", com.example.core.MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID)
         assertEquals("meta-llama/llama-4-scout-17b-16e-instruct", com.example.core.MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID)
+
+        assertFalse(com.example.core.MamoGatewayProtocol.isValidKeyValue("YOUR_GROQ_API_KEY"))
+        assertFalse(com.example.core.MamoGatewayProtocol.isValidKeyValue("   "))
+        assertTrue(com.example.core.MamoGatewayProtocol.isValidKeyValue("gsk_test123"))
 
         val ids = com.example.core.MamoGatewayProtocol.VERIFIED_GROQ_MODELS.map { it.id }
         assertTrue("llama-3.3-70b-versatile" in ids)
@@ -156,17 +159,58 @@ class MoallemUnitTest {
         assertTrue(ocrModel.supportsVisionOcr)
 
         assertEquals(
-            "https://bav.ghifaramamo.workers.dev",
+            "https://api.groq.com/openai/v1",
             com.example.core.MamoGatewayProtocol.normalizeBaseUrl("  "),
         )
         assertEquals(
-            "https://bav.ghifaramamo.workers.dev",
-            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("bav.ghifaramamo.workers.dev/"),
+            "https://api.groq.com/openai/v1",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("https://bav.ghifaramamo.workers.dev/"),
         )
         assertEquals(
-            "https://custom.example.workers.dev",
-            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("https://custom.example.workers.dev///"),
+            "https://api.groq.com/openai/v1",
+            com.example.core.MamoGatewayProtocol.normalizeBaseUrl("api.groq.com/openai/v1/"),
         )
+    }
+
+    @Test
+    fun whatsAppSupportHelper_normalizesLocalSyrianNumberAndBuildsWaUrl() {
+        assertEquals("0938076209", com.example.data.DEFAULT_WHATSAPP_NUMBER)
+        assertEquals(
+            "963938076209",
+            com.example.data.WhatsAppSupportHelper.normalizePhoneForWhatsApp("0938076209"),
+        )
+        assertEquals(
+            "https://wa.me/963938076209",
+            com.example.data.WhatsAppSupportHelper.buildWhatsAppUrl("0938076209"),
+        )
+        assertEquals(
+            "0938076209",
+            com.example.data.WhatsAppSupportHelper.formatDisplayPhone(""),
+        )
+        assertEquals(
+            "0938076209",
+            com.example.data.WhatsAppSupportHelper.formatDisplayPhone(com.example.data.ADMIN_EMAIL),
+        )
+    }
+
+    @Test
+    fun imageStorageOptimizer_calculatesWebpSavingsAndHumanReadableSizes() {
+        assertEquals(75, com.example.core.ImageStorageOptimizer.computeSavedPercent(1000L, 250L))
+        assertEquals(0, com.example.core.ImageStorageOptimizer.computeSavedPercent(0L, 250L))
+        assertEquals("500 B", com.example.core.ImageStorageOptimizer.formatBytesSummary(500L))
+        assertEquals("2 KB", com.example.core.ImageStorageOptimizer.formatBytesSummary(2048L))
+    }
+
+    @Test
+    fun hybridAiEngine_buildsFewShotTemplateSection() {
+        val fewShot = com.example.core.HybridAiEngine.buildFewShotTemplateSection(
+            templateHeader = "الجمهورية العربية السورية • وزارة التربية",
+            templateBlueprint = "قسم أول موضوعي + قسم ثانٍ تحليلي",
+            templateSampleText = "أولاً: اختر الإجابة الصحيحة (10 علامات)...",
+        )
+        assertTrue(fewShot.contains("الجمهورية العربية السورية"))
+        assertTrue(fewShot.contains("قسم أول موضوعي"))
+        assertTrue(fewShot.contains("أولاً: اختر الإجابة الصحيحة"))
     }
 
     @Test

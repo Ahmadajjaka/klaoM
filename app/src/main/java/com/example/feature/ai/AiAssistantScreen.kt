@@ -72,7 +72,6 @@ fun AiAssistantScreen(
     val activeGroqModel = remember(gatewayModels, prefs.selectedGroqModelId) {
         gatewayModels.firstOrNull { it.id == prefs.selectedGroqModelId }
     }
-    val useGroqChat = prefs.preferredAiMode != "OFFLINE_ONLY" && prefs.allowCloudAiFallback
 
     val quickTasks = listOf(
         Triple("LESSON_PREP", tr("تحضير درس", "Lesson Prep") to tr("خطة شاملة", "Full Plan"), Icons.Filled.MenuBook),
@@ -139,7 +138,7 @@ fun AiAssistantScreen(
             },
         )
 
-        // Compact MAMO AI Gateway + Active Model Bar (Tappable to switch model without restart)
+        // Compact Groq API + Active Model Bar (Tappable to switch model without restart)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -166,18 +165,16 @@ fun AiAssistantScreen(
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    useGroqChat && isOnline -> ext.success
-                                    useGroqChat -> MaterialTheme.colorScheme.error
                                     activeLocalModel != null -> ext.gold
+                                    isOnline -> ext.success
                                     else -> MaterialTheme.colorScheme.error
                                 }
                             ),
                     )
                     Text(
                         text = when {
-                            useGroqChat -> "MAMO AI • ${activeGroqModel?.displayName ?: prefs.selectedGroqModelId}"
                             activeLocalModel != null -> tr("محلي: ${activeLocalModel!!.name}", "Local: ${activeLocalModel!!.name}")
-                            else -> tr("الوضع المحلي غير مفعّل بنموذج", "Local mode — no model active")
+                            else -> "Groq AI • ${activeGroqModel?.displayName ?: prefs.selectedGroqModelId}"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
@@ -349,7 +346,7 @@ fun AiAssistantScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                Text(tr("جارٍ الإعداد عبر MAMO AI...", "Thinking via MAMO AI..."))
+                                Text(tr("جارٍ الإعداد عبر Groq AI...", "Thinking via Groq AI..."))
                             }
                         }
                     }

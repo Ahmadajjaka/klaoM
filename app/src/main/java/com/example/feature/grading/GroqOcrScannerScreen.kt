@@ -38,6 +38,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.DocumentOcrState
 import com.example.MoallemViewModel
+import com.example.core.CompressedImageResult
+import com.example.core.ImageStorageOptimizer
 import com.example.core.PrintableDocumentPayload
 import com.example.database.DocumentItemEntity
 import com.example.database.LibraryResourceEntity
@@ -69,6 +71,7 @@ fun GroqOcrScannerScreen(
     var selectedMode by remember { mutableStateOf(scanModes.first().first) }
     var rawBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var processedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var compressedWebpInfo by remember { mutableStateOf<CompressedImageResult?>(null) }
     var highContrast by remember { mutableStateOf(false) }
     var rotation by remember { mutableFloatStateOf(0f) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -87,6 +90,19 @@ fun GroqOcrScannerScreen(
         processedBitmap = if (!contrast) rotated else enhanceScanBitmap(rotated)
     }
 
+    fun onNewScanBitmap(bmp: Bitmap?) {
+        rawBitmap = bmp
+        rotation = 0f
+        applyScanPreview(bmp, 0f, highContrast)
+        if (bmp != null) {
+            viewModel.compressAndStoreGradingImage(bmp, prefix = "ocr_scan") { res ->
+                compressedWebpInfo = res
+            }
+        } else {
+            compressedWebpInfo = null
+        }
+    }
+
     LaunchedEffect(ocrState) {
         if (ocrState is DocumentOcrState.Success) {
             editedText = (ocrState as DocumentOcrState.Success).result.extractedText
@@ -95,10 +111,7 @@ fun GroqOcrScannerScreen(
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok && pendingCameraUri != null) {
-            val bmp = decodeUriBitmap(context, pendingCameraUri!!)
-            rawBitmap = bmp
-            rotation = 0f
-            applyScanPreview(bmp, 0f, highContrast)
+            onNewScanBitmap(decodeUriBitmap(context, pendingCameraUri!!))
         }
     }
 
@@ -115,10 +128,7 @@ fun GroqOcrScannerScreen(
 
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            val bmp = decodeUriBitmap(context, uri)
-            rawBitmap = bmp
-            rotation = 0f
-            applyScanPreview(bmp, 0f, highContrast)
+            onNewScanBitmap(decodeUriBitmap(context, uri))
         }
     }
 
@@ -126,9 +136,7 @@ fun GroqOcrScannerScreen(
         if (uri != null) {
             val bmp = renderPdfFirstPage(context, uri)
             if (bmp != null) {
-                rawBitmap = bmp
-                rotation = 0f
-                applyScanPreview(bmp, 0f, highContrast)
+                onNewScanBitmap(bmp)
             } else {
                 viewModel.showToast("تعذر قراءة صفحة PDF")
             }
@@ -173,8 +181,8 @@ fun GroqOcrScannerScreen(
                         }
                         Text(
                             text = tr(
-                                "مدعوم بنموذج Groq Vision عبر بوابة MAMO AI لتحويل صفحات المناهج والسبورة والأسئلة إلى نص عربي وإنجليزي قابل للتعديل والحفظ.",
-                                "Powered by Groq Vision via MAMO AI Gateway to digitize textbook pages, notes, and exams.",
+                                "محرك Groq Vision الحصري • ضغط تلقائي WebP لحفظ الصور دون استهلاك مساحة الجهاز وتحويل المناهج إلى نصوص قابلة للتعديل.",
+                                "Exclusive Groq Vision OCR • Automatic WebP zero-space compression to digitize textbooks and notes.",
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
@@ -259,6 +267,29 @@ fun GroqOcrScannerScreen(
                                     .heightIn(max = 260.dp)
                                     .clip(RoundedCornerShape(12.dp)),
                             )
+                            compressedWebpInfo?.let { info ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    StatusBadge(
+                                        text = tr(
+                                            "WebP مضغوطة: ${ImageStorageOptimizer.formatBytesSummary(info.compressedBytes)}",
+                                            "WebP: ${ImageStorageOptimizer.formatBytesSummary(info.compressedBytes, false)}",
+                                        ),
+                                        containerColor = ext.successContainer,
+                                        contentColor = ext.success,
+                                    )
+                                    if (info.savedPercent > 0) {
+                                        StatusBadge(
+                                            text = tr("توفير مساحة -${info.savedPercent}%", "Saved -${info.savedPercent}%"),
+                                            containerColor = ext.academicBlueContainer,
+                                            contentColor = ext.academicBlue,
+                                        )
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

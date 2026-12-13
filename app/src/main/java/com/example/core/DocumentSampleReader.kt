@@ -100,7 +100,7 @@ object DocumentSampleReader {
             }
             SampleSourceKind.PDF -> {
                 val pdfFile = copyUriToTempPdf(context, uri, "tpl_sample")
-                val bitmaps = renderPdfRangeBitmaps(pdfFile, startPageOneBased = 1, maxPages = 2, targetWidth = 1400)
+                val bitmaps = renderPdfRangeBitmaps(pdfFile, startPageOneBased = 1, maxPages = 4, targetWidth = 1400)
                 LoadedTemplateSample(
                     fileName = name,
                     kind = kind,

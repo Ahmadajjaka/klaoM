@@ -1,5 +1,6 @@
 package com.example.feature.subscription
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -7,17 +8,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AiFeatureKind
 import com.example.data.AiSettingsConfig
 import com.example.data.UserEntitlementDoc
+import com.example.data.WhatsAppSupportHelper
 import com.example.designsystem.StatusBadge
 import com.example.designsystem.tr
 import com.example.ui.theme.ChampagneGold
@@ -34,11 +41,15 @@ fun ProUpgradeDialog(
     onDismiss: () -> Unit,
 ) {
     val ext = LocalMoallemColors.current
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     val doc = entitlement ?: UserEntitlementDoc()
     val effectiveLimit = doc.effectiveLimit(aiConfig)
     val remaining = doc.remainingUses(aiConfig)
     val isPending = doc.upgradeStatus == "PENDING"
     var note by remember(doc.upgradeNote) { mutableStateOf(doc.upgradeNote) }
+    val contactNumber = aiConfig.effectiveWhatsAppContact()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -179,13 +190,48 @@ fun ProUpgradeDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (aiConfig.supportContact.isNotBlank()) {
+
+                // Prominent Direct WhatsApp Support & Activation Button
+                Button(
+                    onClick = {
+                        val msg = "مرحباً، أرغب بتفعيل باقة مُعلِّم PRO للحساب: ${doc.email.ifBlank { doc.displayName }} (السعر: ${aiConfig.subscriptionPrice} ${aiConfig.currencyCode})"
+                        val opened = WhatsAppSupportHelper.openWhatsAppChat(context, contactNumber, msg)
+                        if (!opened) {
+                            clipboard.setText(AnnotatedString(contactNumber))
+                            Toast.makeText(
+                                context,
+                                "تم نسخ رقم الواتساب ($contactNumber) لعدم توفر تطبيق واتساب",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF1B8A4E),
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("upgrade_whatsapp_button"),
+                ) {
+                    Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = tr("التواصل مع الإدارة: ${aiConfig.supportContact}", "Admin contact: ${aiConfig.supportContact}"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
+                        text = tr("تواصل وتفعيل عبر واتساب: $contactNumber", "WhatsApp Support: $contactNumber"),
+                        maxLines = 1,
                     )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(contactNumber))
+                        Toast.makeText(context, "تم نسخ رقم التواصل: $contactNumber", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("نسخ رقم الواتساب ($contactNumber)", "Copy WhatsApp ($contactNumber)"), maxLines = 1)
                 }
 
                 if (!isAdmin && !doc.isPro()) {

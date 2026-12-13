@@ -14,11 +14,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,13 +45,17 @@ fun GroqModelCenterScreen(
     val testingModelId by viewModel.testingModelId.collectAsStateWithLifecycle()
 
     val ext = LocalMoallemColors.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-
     var testPrompt by remember {
         mutableStateOf("مرحباً، اذكر ميزة واحدة لك في مساعدة المعلم بجملة عربية واضحة.")
     }
-    var showWorkerCode by remember { mutableStateOf(false) }
+    var apiKeyDraft by remember(prefs.customGroqApiKey) { mutableStateOf(prefs.customGroqApiKey) }
+    var showApiKeyText by remember { mutableStateOf(false) }
+    var editingEndpoint by remember { mutableStateOf(false) }
+    var endpointDraft by remember(prefs.gatewayBaseUrl) { mutableStateOf(prefs.gatewayBaseUrl) }
+
+    val hasKey = remember(prefs.customGroqApiKey, health) {
+        viewModel.container.mamoGateway.hasConfiguredApiKey()
+    }
 
     Column(
         modifier = Modifier
@@ -58,8 +63,8 @@ fun GroqModelCenterScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         MoallemTopBar(
-            title = tr("مركز نماذج Groq AI", "Groq Model Center"),
-            subtitle = tr("بوابة MAMO AI Gateway • تبديل فوري بدون إعادة تشغيل", "MAMO AI Gateway • Live Model Switching"),
+            title = tr("مركز نماذج Groq AI", "Groq AI Model Center"),
+            subtitle = tr("اتصال مباشر حصري بـ Groq API • بدون Gemini", "Direct Groq API • Zero Gemini"),
             onBack = onBack,
             actions = {
                 IconButton(
@@ -68,8 +73,8 @@ fun GroqModelCenterScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
-                        contentDescription = tr("تحديث حالة الخادم والنماذج", "Refresh Gateway"),
-                        tint = androidx.compose.ui.graphics.Color.White,
+                        contentDescription = tr("تحديث الاتصال والنماذج", "Refresh Groq Models"),
+                        tint = Color.White,
                     )
                 }
             },
@@ -80,7 +85,7 @@ fun GroqModelCenterScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. MAMO AI Gateway Health & Active Status
+            // 1. Direct Groq API Connection & GROQ_API_KEY Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -102,15 +107,15 @@ fun GroqModelCenterScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Hub,
+                                    imageVector = Icons.Filled.Bolt,
                                     contentDescription = null,
                                     tint = ext.gold,
                                 )
                                 Text(
-                                    text = "MAMO AI Gateway",
+                                    text = "Groq Cloud API",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = androidx.compose.ui.graphics.Color.White,
+                                    color = Color.White,
                                 )
                             }
                             val connected = health?.isConnected == true
@@ -118,15 +123,108 @@ fun GroqModelCenterScreen(
                                 text = when {
                                     health == null -> tr("جارٍ الفحص...", "Checking...")
                                     connected -> tr("متصل • ${health!!.latencyMs} ms", "Online • ${health!!.latencyMs} ms")
-                                    else -> tr("غير متصل", "Offline")
+                                    else -> tr("غير متصل", "Disconnected")
                                 },
                                 containerColor = if (connected) ext.successContainer else MaterialTheme.colorScheme.errorContainer,
                                 contentColor = if (connected) ext.success else MaterialTheme.colorScheme.error,
                             )
                         }
 
-                        var editingGatewayUrl by remember { mutableStateOf(false) }
-                        var gatewayUrlDraft by remember(prefs.gatewayBaseUrl) { mutableStateOf(prefs.gatewayBaseUrl) }
+                        Text(
+                            text = health?.let { tr(it.messageAr, it.messageEn) }
+                                ?: tr("يتم فحص مفتاح GROQ_API_KEY وجلب قائمة /v1/models...", "Checking GROQ_API_KEY & fetching /v1/models..."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.88f),
+                        )
+
+                        Surface(
+                            color = Color.White.copy(alpha = 0.09f),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = tr("مفتاح GROQ_API_KEY", "GROQ_API_KEY"),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = ext.gold,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    StatusBadge(
+                                        text = if (hasKey) {
+                                            tr("مفعّل (${viewModel.container.mamoGateway.getMaskedApiKey()})", "Active (${viewModel.container.mamoGateway.getMaskedApiKey()})")
+                                        } else {
+                                            tr("غير مضبوط", "Not Set")
+                                        },
+                                        containerColor = if (hasKey) ext.successContainer else ext.goldContainer,
+                                        contentColor = if (hasKey) ext.success else ext.onGoldContainer,
+                                    )
+                                }
+
+                                OutlinedTextField(
+                                    value = apiKeyDraft,
+                                    onValueChange = { apiKeyDraft = it },
+                                    label = { Text(tr("أدخل مفتاح Groq (gsk_...) أو اتركه لمفتاح البناء", "Enter Groq API Key (gsk_...)")) },
+                                    singleLine = true,
+                                    visualTransformation = if (showApiKeyText) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showApiKeyText = !showApiKeyText }) {
+                                            Icon(
+                                                imageVector = if (showApiKeyText) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = tr("إظهار/إخفاء المفتاح", "Toggle key visibility"),
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        focusedBorderColor = ext.gold,
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.45f),
+                                        focusedLabelColor = ext.gold,
+                                        unfocusedLabelColor = Color.White.copy(alpha = 0.72f),
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("groq_api_key_input"),
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = { viewModel.updateCustomGroqApiKey(apiKeyDraft) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ext.gold,
+                                            contentColor = DeepNavy,
+                                        ),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_groq_api_key_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(tr("حفظ وفحص المفتاح", "Save & Verify Key"), fontWeight = FontWeight.Bold)
+                                    }
+                                    if (prefs.customGroqApiKey.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                apiKeyDraft = ""
+                                                viewModel.updateCustomGroqApiKey("")
+                                            },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(tr("مسح", "Clear"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -142,85 +240,54 @@ fun GroqModelCenterScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             TextButton(
-                                onClick = { editingGatewayUrl = !editingGatewayUrl },
+                                onClick = { editingEndpoint = !editingEndpoint },
                                 colors = ButtonDefaults.textButtonColors(contentColor = ext.gold),
                                 modifier = Modifier.testTag("edit_gateway_url_toggle"),
                             ) {
-                                Text(if (editingGatewayUrl) tr("إغلاق", "Close") else tr("تعديل الرابط", "Edit URL"))
+                                Text(if (editingEndpoint) tr("إغلاق", "Close") else tr("رابط مخصص", "Endpoint"))
                             }
                         }
 
-                        AnimatedVisibility(visible = editingGatewayUrl) {
+                        AnimatedVisibility(visible = editingEndpoint) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
-                                    value = gatewayUrlDraft,
-                                    onValueChange = { gatewayUrlDraft = it },
-                                    label = { Text(tr("رابط خادم Cloudflare Worker", "Cloudflare Worker Base URL")) },
+                                    value = endpointDraft,
+                                    onValueChange = { endpointDraft = it },
+                                    label = { Text(tr("رابط Groq API Base URL", "Groq API Base URL")) },
                                     singleLine = true,
                                     colors = OutlinedTextFieldDefaults.colors(
-                                        focusedTextColor = androidx.compose.ui.graphics.Color.White,
-                                        unfocusedTextColor = androidx.compose.ui.graphics.Color.White,
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
                                         focusedBorderColor = ext.gold,
-                                        unfocusedBorderColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.4f),
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.4f),
                                         focusedLabelColor = ext.gold,
-                                        unfocusedLabelColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f),
+                                        unfocusedLabelColor = Color.White.copy(alpha = 0.7f),
                                     ),
                                     modifier = Modifier.fillMaxWidth().testTag("gateway_url_input"),
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            viewModel.updateGatewayBaseUrl(gatewayUrlDraft)
-                                            editingGatewayUrl = false
+                                            viewModel.updateGatewayBaseUrl(endpointDraft)
+                                            editingEndpoint = false
                                         },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = ext.gold,
-                                            contentColor = DeepNavy,
-                                        ),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ext.gold, contentColor = DeepNavy),
                                         modifier = Modifier.weight(1f).testTag("save_gateway_url_button"),
                                     ) {
-                                        Text(tr("حفظ وفحص الخادم", "Save & Test"))
+                                        Text(tr("حفظ الرابط", "Save URL"))
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            gatewayUrlDraft = MamoGatewayProtocol.BASE_URL
+                                            endpointDraft = MamoGatewayProtocol.BASE_URL
                                             viewModel.updateGatewayBaseUrl(MamoGatewayProtocol.BASE_URL)
-                                            editingGatewayUrl = false
+                                            editingEndpoint = false
                                         },
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = androidx.compose.ui.graphics.Color.White),
-                                        border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                                     ) {
                                         Text(tr("الافتراضي", "Default"))
                                     }
                                 }
-                            }
-                        }
-
-                        Text(
-                            text = health?.let { tr(it.messageAr, it.messageEn) }
-                                ?: tr("يتم التحقق من نقطة /health وجلب قائمة /models...", "Checking /health & fetching /models..."),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
-                        )
-
-                        Surface(
-                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = ext.gold, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = tr(
-                                        "أمان كامل: مفتاح GROQ_API_KEY محفوظ داخل Cloudflare Worker فقط ولا يُرسل من الهاتف.",
-                                        "Zero-key APK: GROQ_API_KEY lives strictly inside Cloudflare Worker Secrets.",
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f),
-                                )
                             }
                         }
 
@@ -238,8 +305,8 @@ fun GroqModelCenterScreen(
                             }
                             OutlinedButton(
                                 onClick = onOpenLocalModels,
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = androidx.compose.ui.graphics.Color.White),
-                                border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(tr("النماذج المحلية", "Offline Models"), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -267,12 +334,12 @@ fun GroqModelCenterScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                tr("النموذج النشط للمحادثة والامتحانات", "Active Chat & Exam Model"),
+                                tr("النموذج النشط للمحادثة والامتحانات والمقارنة", "Active Chat, Exam & Comparison Model"),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                             )
                             StatusBadge(
-                                text = if (modelsFromServer) tr("مزامن من /models", "Synced /models") else tr("كتالوج Groq المعتمد", "Verified Groq Catalog"),
+                                text = if (modelsFromServer) tr("مباشر من Groq", "Live Groq") else tr("كتالوج Groq", "Verified Groq"),
                                 containerColor = if (modelsFromServer) ext.successContainer else ext.goldContainer,
                                 contentColor = if (modelsFromServer) ext.success else ext.onGoldContainer,
                             )
@@ -284,7 +351,7 @@ fun GroqModelCenterScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = tr("نموذج OCR والقراءة البصرية النشط: ", "Active Vision & OCR Model: ") + prefs.selectedOcrModelId,
+                            text = tr("نموذج الرؤية البصرية OCR النشط: ", "Active Vision & OCR Model: ") + prefs.selectedOcrModelId,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -299,7 +366,7 @@ fun GroqModelCenterScreen(
                         OutlinedTextField(
                             value = testPrompt,
                             onValueChange = { testPrompt = it },
-                            label = { Text(tr("سؤال التجربة الفوري للنماذج", "Test Prompt for Model Benchmark")) },
+                            label = { Text(tr("سؤال التجربة الفوري للنموذج", "Live Test Prompt")) },
                             minLines = 1,
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth(),
@@ -310,8 +377,8 @@ fun GroqModelCenterScreen(
 
             item {
                 SectionHeader(
-                    title = tr("النماذج المتاحة (${models.size})", "Available Groq Models (${models.size})"),
-                    actionLabel = tr("تحديث القائمة", "Sync"),
+                    title = tr("نماذج Groq المتاحة (${models.size})", "Available Groq Models (${models.size})"),
+                    actionLabel = tr("مزامنة", "Sync"),
                     onAction = { viewModel.refreshGatewayStatusAndModels() },
                 )
             }
@@ -332,69 +399,6 @@ fun GroqModelCenterScreen(
                     onSelectOcr = { viewModel.selectOcrModel(model.id) },
                     onTest = { viewModel.testGatewayModel(model.id, testPrompt) },
                 )
-            }
-
-            // 3. Optional Cloudflare Worker Reference Snippet for /models endpoint
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    tr("كود Cloudflare Worker المرجعي لنقطة /models", "Cloudflare Worker Script (/models + Vision OCR)"),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    tr("انسخ هذا الكود إلى Worker لتحديث قائمة النماذج عن بُعد دون إصدار APK جديد", "Deploy on Cloudflare Worker to update models dynamically without new APK"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { showWorkerCode = !showWorkerCode }) {
-                                Text(if (showWorkerCode) tr("إخفاء", "Hide") else tr("عرض", "Show"))
-                            }
-                        }
-                        AnimatedVisibility(visible = showWorkerCode) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(
-                                    color = DeepNavy,
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text(
-                                        text = MamoGatewayProtocol.WORKER_REFERENCE_JS,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = androidx.compose.ui.graphics.Color(0xFFE7EEF8),
-                                        modifier = Modifier.padding(12.dp),
-                                    )
-                                }
-                                FilledTonalButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(MamoGatewayProtocol.WORKER_REFERENCE_JS))
-                                        viewModel.showToast("تم نسخ كود Cloudflare Worker")
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(tr("نسخ كود Worker", "Copy Worker Script"))
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             item { Spacer(Modifier.height(24.dp)) }
@@ -471,7 +475,7 @@ private fun GroqModelCard(
                 StatusBadge(model.speedLabel, ext.academicBlueContainer, ext.academicBlue)
                 StatusBadge("${tr("السياق", "Context")}: ${model.contextLabel}", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
                 if (model.supportsVisionOcr) {
-                    StatusBadge(tr("Vision + OCR", "Vision + OCR"), ext.goldContainer, ext.onGoldContainer)
+                    StatusBadge("Vision + OCR", ext.goldContainer, ext.onGoldContainer)
                 }
             }
 
@@ -550,10 +554,7 @@ private fun GroqModelCard(
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         )
                         if (testResult.success) {
-                            Text(
-                                text = testResult.responsePreview,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            Text(text = testResult.responsePreview, style = MaterialTheme.typography.bodySmall)
                         } else {
                             Text(
                                 text = testResult.errorMessage ?: tr("خطأ غير معروف", "Unknown error"),
