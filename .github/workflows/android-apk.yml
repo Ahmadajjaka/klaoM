@@ -110,7 +110,7 @@ jobs:
               print("Restored existing encrypted release signing key.")
           else:
               print("No saved signing key found; a new stable key will be created.")
-          Path("signing.env").write_text("STORE_PASSWORD=" + password + "\\nKEY_PASSWORD=" + password + "\\n")
+          Path("signing.env").write_text("STORE_PASSWORD=" + password + "\nKEY_PASSWORD=" + password + "\n")
           PY
           if [ ! -s release-signing.jks ]; then
             STORE_PASSWORD="$(sed -n 's/^STORE_PASSWORD=//p' signing.env)"
