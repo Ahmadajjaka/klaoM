@@ -139,7 +139,9 @@ fun AiAssistantScreen(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onOpenGroqModels() },
+                .clickable {
+                    if (activeLocalModel != null) onOpenLocalModels() else onOpenGroqModels()
+                },
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(0.8.dp, ext.cardBorder),
         ) {

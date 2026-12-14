@@ -391,4 +391,68 @@ class MoallemUnitTest {
         assertTrue(formatted.contains("test-debug-token-uuid"))
         assertTrue(formatted.contains("gen-lang-client-0920071919"))
     }
+
+    @Test
+    fun localModelConfig_normalizesClampsPresetsAndBuildsCustomPrompts() {
+        val raw = com.example.core.LocalModelConfig(
+            temperature = 3.5f,
+            maxTokens = 32,
+            topK = 500,
+            topP = 1.8f,
+            randomSeed = -40,
+            preferredBackend = "UNKNOWN",
+            responseLength = "SHORT",
+            responseStyle = "BULLETS",
+            responseLanguage = "ar",
+            personaPreset = "CUSTOM",
+            customSystemPrompt = "   أنت أستاذ فيزياء متخصص بالبكالوريا   ",
+            contextTurns = -2,
+        )
+        val normalized = raw.normalized()
+        assertEquals(2.0f, normalized.temperature, 0.001f)
+        assertEquals(128, normalized.maxTokens)
+        assertEquals(100, normalized.topK)
+        assertEquals(1.0f, normalized.topP, 0.001f)
+        assertEquals(-1, normalized.randomSeed)
+        assertEquals("AUTO", normalized.preferredBackend)
+        assertEquals("SHORT", normalized.responseLength)
+        assertEquals("BULLETS", normalized.responseStyle)
+        assertEquals("AR", normalized.responseLanguage)
+        assertEquals("أنت أستاذ فيزياء متخصص بالبكالوريا", normalized.customSystemPrompt)
+        assertEquals(0, normalized.contextTurns)
+
+        val examPreset = com.example.core.LocalModelConfig.examPrecisePreset()
+        assertEquals(0.2f, examPreset.temperature, 0.001f)
+        assertEquals(1536, examPreset.maxTokens)
+        assertEquals(42, examPreset.randomSeed)
+        assertEquals("EXAM_AUTHOR", examPreset.personaPreset)
+
+        val fastPreset = com.example.core.LocalModelConfig.fastConcisePreset()
+        assertEquals("SHORT", fastPreset.responseLength)
+        assertEquals("BULLETS", fastPreset.responseStyle)
+
+        val creativePreset = com.example.core.LocalModelConfig.creativeIdeasPreset()
+        assertEquals(1.05f, creativePreset.temperature, 0.001f)
+        assertEquals("CREATIVE_MENTOR", creativePreset.personaPreset)
+
+        val prompt = com.example.core.LocalModelPromptBuilder.buildChatPrompt(
+            config = normalized.copy(contextTurns = 2),
+            taskCategory = "EXPLAIN",
+            systemContext = "المنهاج السوري - فيزياء",
+            history = listOf(
+                "user" to "رسالة قديمة جداً",
+                "assistant" to "رد قديم",
+                "user" to "ما هي حركة القذيفة؟",
+                "assistant" to "هي حركة مركبة أفقياً وشاقولياً.",
+            ),
+            userPrompt = "أعطني مثالاً عددياً مختصراً",
+        )
+        assertTrue(prompt.contains("أنت أستاذ فيزياء متخصص بالبكالوريا"))
+        assertTrue(prompt.contains("الإيجاز الشديد"))
+        assertTrue(prompt.contains("قائمة نقاط"))
+        assertTrue(prompt.contains("العربية"))
+        assertFalse(prompt.contains("رسالة قديمة جداً"))
+        assertTrue(prompt.contains("ما هي حركة القذيفة؟"))
+        assertTrue(prompt.contains("أعطني مثالاً عددياً مختصراً"))
+    }
 }

@@ -289,6 +289,12 @@ class MoallemViewModel(
     private val _testingModelId = MutableStateFlow<String?>(null)
     val testingModelId: StateFlow<String?> = _testingModelId.asStateFlow()
 
+    private val _localModelTestResult = MutableStateFlow<ModelTestResult?>(null)
+    val localModelTestResult: StateFlow<ModelTestResult?> = _localModelTestResult.asStateFlow()
+
+    private val _isTestingLocalModel = MutableStateFlow(false)
+    val isTestingLocalModel: StateFlow<Boolean> = _isTestingLocalModel.asStateFlow()
+
     private val _adminAvailableModels = MutableStateFlow<List<String>>(emptyList())
     val adminAvailableModels: StateFlow<List<String>> = _adminAvailableModels.asStateFlow()
 
@@ -1335,7 +1341,8 @@ class MoallemViewModel(
                 val prefs = preferences.value
                 val offlineOnly = prefs.preferredAiMode == "OFFLINE_ONLY"
                 val allowCloud = prefs.allowCloudAiFallback
-                val useCloudServer = !offlineOnly && allowCloud
+                val localReady = hasReadyLocalOnDeviceModel()
+                val useCloudServer = !localReady && !offlineOnly && allowCloud
                 if (!ensureAiActionAllowed(AiFeatureKind.CHAT, willUseCloud = useCloudServer) { msg ->
                         _aiStreamState.value = AiStreamState.Error(msg)
                     }
@@ -1920,6 +1927,70 @@ class MoallemViewModel(
         container.localLlmRunner.unload()
         container.localModelManager.deactivateLocalModel()
         showToast("تم إلغاء تفعيل النموذج المحلي")
+    }
+
+    fun updateLocalModelConfig(config: LocalModelConfig) = viewModelScope.launch {
+        prefsRepo.setLocalModelConfig(config)
+        showToast("تم حفظ إعدادات النموذج المحلي ومعاملاته بنجاح")
+    }
+
+    fun resetLocalModelConfig() = viewModelScope.launch {
+        prefsRepo.setLocalModelConfig(LocalModelConfig.balancedDefault())
+        showToast("تمت استعادة الإعدادات الافتراضية للنموذج المحلي")
+    }
+
+    fun testActiveLocalModel(
+        testPrompt: String = "قدّم فكرة سريعة لتحفيز الطلاب في بداية الحصة.",
+        configOverride: LocalModelConfig? = null,
+    ) = viewModelScope.launch {
+        val active = activeLocalModel.value
+        if (active == null || active.localFilePath.isBlank() || !File(active.localFilePath).exists()) {
+            _localModelTestResult.value = ModelTestResult(
+                success = false,
+                requestedModelId = "local",
+                actualModelId = "محلي",
+                latencyMs = 0L,
+                responsePreview = "",
+                errorMessage = "قم بتحميل نموذج محلي وتفعيله أولاً لتجربة الإعدادات.",
+            )
+            return@launch
+        }
+        val cfg = (configOverride ?: preferences.value.localModelConfig).normalized()
+        _isTestingLocalModel.value = true
+        _localModelTestResult.value = null
+        val start = System.currentTimeMillis()
+        try {
+            val formattedPrompt = LocalModelPromptBuilder.buildChatPrompt(
+                config = cfg,
+                taskCategory = "اختبار سريع",
+                systemContext = activeProfile.value?.let { "${it.defaultCurriculum} • ${it.specialtiesCsv}" }.orEmpty(),
+                history = emptyList(),
+                userPrompt = testPrompt.ifBlank { "مرحباً" },
+            )
+            val reply = container.localLlmRunner.generateOnce(active.localFilePath, formattedPrompt, cfg)
+            val elapsed = System.currentTimeMillis() - start
+            _localModelTestResult.value = ModelTestResult(
+                success = reply.isNotBlank(),
+                requestedModelId = active.name,
+                actualModelId = active.modelId,
+                latencyMs = elapsed,
+                responsePreview = reply.ifBlank { "أعاد النموذج المحلي رداً فارغاً." },
+                errorMessage = if (reply.isBlank()) "أعاد النموذج المحلي رداً فارغاً" else null,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _localModelTestResult.value = ModelTestResult(
+                success = false,
+                requestedModelId = active.name,
+                actualModelId = active.modelId,
+                latencyMs = System.currentTimeMillis() - start,
+                responsePreview = "",
+                errorMessage = e.localizedMessage ?: "تعذر تشغيل النموذج المحلي",
+            )
+        } finally {
+            _isTestingLocalModel.value = false
+        }
     }
 
     fun addCustomModelUrl(name: String, url: String, description: String, token: String, autoStart: Boolean) = viewModelScope.launch {

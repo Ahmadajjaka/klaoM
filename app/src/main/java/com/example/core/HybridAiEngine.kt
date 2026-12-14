@@ -7,8 +7,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.util.Log
+import com.example.data.PreferencesRepository
 import com.example.database.MoallemDao
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -199,7 +201,11 @@ class HybridAiEngine(
     private val dao: MoallemDao,
     private val localLlmRunner: LocalLlmRunner,
     private val gatewayClient: MamoGatewayClient,
+    private val preferencesRepo: PreferencesRepository? = null,
 ) : AiProvider {
+
+    private suspend fun activeLocalConfig(): LocalModelConfig =
+        preferencesRepo?.preferences?.first()?.localModelConfig ?: LocalModelConfig()
 
     private val chatSystemPrompt = """
         أنت «مُعلِّم PRO»، مساعد تعليمي احترافي للمدرسين والمعلمات في جميع المراحل (الابتدائية، الإعدادية، الثانوية، المهنية، الجامعية).
@@ -251,19 +257,17 @@ class HybridAiEngine(
         // 1. LOCAL-FIRST: Use active downloaded on-device MediaPipe model if available
         val activeLocal = dao.getActiveLocalModel()
         if (activeLocal != null && activeLocal.localFilePath.isNotBlank() && java.io.File(activeLocal.localFilePath).exists()) {
-            val localPrompt = buildString {
-                appendLine("أنت مُعلِّم PRO، مساعد تعليمي محلي يعمل بدون إنترنت للمدرسين.")
-                if (systemContext.isNotBlank()) appendLine("السياق: $systemContext")
-                appendLine("المهمة: $taskCategory")
-                history.takeLast(6).forEach { (r, txt) ->
-                    appendLine("${if (r == "user") "المدرس" else "المساعد"}: ${txt.take(400)}")
-                }
-                appendLine("طلب المدرس: $userPrompt")
-                append("الإجابة المنظمة:")
-            }
+            val localCfg = activeLocalConfig()
+            val localPrompt = LocalModelPromptBuilder.buildChatPrompt(
+                config = localCfg,
+                taskCategory = taskCategory,
+                systemContext = systemContext,
+                history = history,
+                userPrompt = userPrompt,
+            )
             try {
                 var produced = ""
-                localLlmRunner.streamGenerate(activeLocal.localFilePath, localPrompt).collect { partial ->
+                localLlmRunner.streamGenerate(activeLocal.localFilePath, localPrompt, localCfg).collect { partial ->
                     produced = partial
                     emit(partial)
                 }
@@ -372,7 +376,9 @@ class HybridAiEngine(
         val activeLocal = dao.getActiveLocalModel()
         if (activeLocal != null && activeLocal.localFilePath.isNotBlank() && java.io.File(activeLocal.localFilePath).exists()) {
             try {
-                val raw = localLlmRunner.generateOnce(activeLocal.localFilePath, prompt)
+                val localCfg = activeLocalConfig()
+                val wrappedPrompt = LocalModelPromptBuilder.wrapExamPrompt(localCfg, prompt)
+                val raw = localLlmRunner.generateOnce(activeLocal.localFilePath, wrappedPrompt, localCfg)
                 val extracted = extractJsonObject(raw)
                 if (extracted != null) {
                     return parseExamJson(extracted, subject, grade, selectedTypes, totalScore, questionCount, numEnum)

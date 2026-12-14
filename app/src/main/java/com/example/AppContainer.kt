@@ -27,6 +27,7 @@ class AppContainer(context: Context) {
         dao = database.moallemDao(),
         localLlmRunner = localLlmRunner,
         gatewayClient = mamoGateway,
+        preferencesRepo = preferences,
     )
     val exporter: DocumentExportEngine = DocumentExportEngine(appContext)
     val exportEngine: DocumentExportEngine get() = exporter

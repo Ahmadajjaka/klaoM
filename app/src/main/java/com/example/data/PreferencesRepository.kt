@@ -11,6 +11,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.LocalInferenceBackend
+import com.example.core.LocalModelConfig
+import com.example.core.LocalPersonaPreset
+import com.example.core.LocalResponseLength
+import com.example.core.LocalResponseStyle
 import com.example.core.MamoGatewayProtocol
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -43,6 +48,7 @@ data class AppPreferences(
     val showAdminFingerprintsOnLogin: Boolean = true,
     val savedImageBytesTotal: Long = 0L,
     val compressedImagesCount: Int = 0,
+    val localModelConfig: LocalModelConfig = LocalModelConfig(),
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -73,6 +79,18 @@ class PreferencesRepository(private val context: Context) {
         val SHOW_ADMIN_FINGERPRINTS_ON_LOGIN = booleanPreferencesKey("show_admin_fingerprints_on_login")
         val SAVED_IMAGE_BYTES_TOTAL = longPreferencesKey("saved_image_bytes_total")
         val COMPRESSED_IMAGES_COUNT = intPreferencesKey("compressed_images_count")
+        val LOCAL_LLM_TEMPERATURE = floatPreferencesKey("local_llm_temperature")
+        val LOCAL_LLM_MAX_TOKENS = intPreferencesKey("local_llm_max_tokens")
+        val LOCAL_LLM_TOP_K = intPreferencesKey("local_llm_top_k")
+        val LOCAL_LLM_TOP_P = floatPreferencesKey("local_llm_top_p")
+        val LOCAL_LLM_RANDOM_SEED = intPreferencesKey("local_llm_random_seed")
+        val LOCAL_LLM_BACKEND = stringPreferencesKey("local_llm_backend")
+        val LOCAL_LLM_RESPONSE_LENGTH = stringPreferencesKey("local_llm_response_length")
+        val LOCAL_LLM_RESPONSE_STYLE = stringPreferencesKey("local_llm_response_style")
+        val LOCAL_LLM_RESPONSE_LANGUAGE = stringPreferencesKey("local_llm_response_language")
+        val LOCAL_LLM_PERSONA_PRESET = stringPreferencesKey("local_llm_persona_preset")
+        val LOCAL_LLM_SYSTEM_PROMPT = stringPreferencesKey("local_llm_system_prompt")
+        val LOCAL_LLM_CONTEXT_TURNS = intPreferencesKey("local_llm_context_turns")
     }
 
     val preferences: Flow<AppPreferences> = context.moallemDataStore.data.map { p ->
@@ -105,6 +123,21 @@ class PreferencesRepository(private val context: Context) {
             showAdminFingerprintsOnLogin = p[Keys.SHOW_ADMIN_FINGERPRINTS_ON_LOGIN] ?: true,
             savedImageBytesTotal = p[Keys.SAVED_IMAGE_BYTES_TOTAL] ?: 0L,
             compressedImagesCount = p[Keys.COMPRESSED_IMAGES_COUNT] ?: 0,
+            localModelConfig = LocalModelConfig(
+                temperature = p[Keys.LOCAL_LLM_TEMPERATURE] ?: 0.7f,
+                maxTokens = p[Keys.LOCAL_LLM_MAX_TOKENS] ?: 1024,
+                topK = p[Keys.LOCAL_LLM_TOP_K] ?: 40,
+                topP = p[Keys.LOCAL_LLM_TOP_P] ?: 0.9f,
+                randomSeed = p[Keys.LOCAL_LLM_RANDOM_SEED] ?: -1,
+                preferredBackend = p[Keys.LOCAL_LLM_BACKEND] ?: LocalInferenceBackend.AUTO.code,
+                responseLength = p[Keys.LOCAL_LLM_RESPONSE_LENGTH] ?: LocalResponseLength.MEDIUM.code,
+                responseStyle = p[Keys.LOCAL_LLM_RESPONSE_STYLE] ?: LocalResponseStyle.STRUCTURED.code,
+                responseLanguage = p[Keys.LOCAL_LLM_RESPONSE_LANGUAGE] ?: "AUTO",
+                personaPreset = p[Keys.LOCAL_LLM_PERSONA_PRESET] ?: LocalPersonaPreset.STRICT_TEACHER.code,
+                customSystemPrompt = p[Keys.LOCAL_LLM_SYSTEM_PROMPT]
+                    ?: LocalPersonaPreset.STRICT_TEACHER.defaultSystemPrompt,
+                contextTurns = p[Keys.LOCAL_LLM_CONTEXT_TURNS] ?: 6,
+            ).normalized(),
         )
     }
 
@@ -126,6 +159,23 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setSelectedCloudModels(chatModelId: String, ocrModelId: String) = context.moallemDataStore.edit {
         it[Keys.SELECTED_CLOUD_PROFILE_ID] = chatModelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_CHAT_MODEL_ID }
         it[Keys.SELECTED_OCR_PROFILE_ID] = ocrModelId.trim().ifBlank { MamoGatewayProtocol.DEFAULT_OCR_MODEL_ID }
+    }
+    suspend fun setLocalModelConfig(config: LocalModelConfig) {
+        val safe = config.normalized()
+        context.moallemDataStore.edit {
+            it[Keys.LOCAL_LLM_TEMPERATURE] = safe.temperature
+            it[Keys.LOCAL_LLM_MAX_TOKENS] = safe.maxTokens
+            it[Keys.LOCAL_LLM_TOP_K] = safe.topK
+            it[Keys.LOCAL_LLM_TOP_P] = safe.topP
+            it[Keys.LOCAL_LLM_RANDOM_SEED] = safe.randomSeed
+            it[Keys.LOCAL_LLM_BACKEND] = safe.preferredBackend
+            it[Keys.LOCAL_LLM_RESPONSE_LENGTH] = safe.responseLength
+            it[Keys.LOCAL_LLM_RESPONSE_STYLE] = safe.responseStyle
+            it[Keys.LOCAL_LLM_RESPONSE_LANGUAGE] = safe.responseLanguage
+            it[Keys.LOCAL_LLM_PERSONA_PRESET] = safe.personaPreset
+            it[Keys.LOCAL_LLM_SYSTEM_PROMPT] = safe.customSystemPrompt
+            it[Keys.LOCAL_LLM_CONTEXT_TURNS] = safe.contextTurns
+        }
     }
     suspend fun recordImageCompressionSavings(savedBytes: Long) = context.moallemDataStore.edit {
         it[Keys.SAVED_IMAGE_BYTES_TOTAL] = (it[Keys.SAVED_IMAGE_BYTES_TOTAL] ?: 0L) + savedBytes.coerceAtLeast(0L)

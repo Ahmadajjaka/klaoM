@@ -40,11 +40,14 @@ fun LocalModelsScreen(
     val activeModel by viewModel.activeLocalModel.collectAsStateWithLifecycle()
     val readiness by viewModel.deviceReadiness.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val localModelTestResult by viewModel.localModelTestResult.collectAsStateWithLifecycle()
+    val isTestingLocalModel by viewModel.isTestingLocalModel.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val ext = LocalMoallemColors.current
 
     var showCustomUrlDialog by remember { mutableStateOf(false) }
+    var showTuningDialog by remember { mutableStateOf(false) }
     var deleteModelTarget by remember { mutableStateOf<LocalAiModelEntity?>(null) }
     var tokenModelTarget by remember { mutableStateOf<LocalAiModelEntity?>(null) }
     var pendingDownloadAfterPermission by remember { mutableStateOf<LocalAiModelEntity?>(null) }
@@ -87,6 +90,17 @@ fun LocalModelsScreen(
             title = tr("نماذج الذكاء الاصطناعي المحلية", "Local On-Device AI Models"),
             subtitle = tr("تحميل مستمر في الخلفية وتشغيل بدون إنترنت", "Background downloads & offline MediaPipe LLM"),
             onBack = onBack,
+            actions = {
+                IconButton(
+                    onClick = { showTuningDialog = true },
+                    modifier = Modifier.testTag("topbar_local_model_tuning_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = tr("تخصيص معاملات النموذج المحلي", "Configure Local Model Parameters"),
+                    )
+                }
+            },
         )
 
         LazyColumn(
@@ -208,6 +222,16 @@ fun LocalModelsScreen(
                 }
             }
 
+            // 2.5 Full Local Model Parameter & Persona Tuning Card
+            item {
+                LocalModelSummaryControlCard(
+                    config = prefs.localModelConfig,
+                    hasActiveModel = activeModel != null,
+                    onApplyQuickPreset = { viewModel.updateLocalModelConfig(it) },
+                    onOpenFullTuning = { showTuningDialog = true },
+                )
+            }
+
             // 3. Add Custom Direct URL & Import From Phone
             item {
                 Row(
@@ -287,6 +311,19 @@ fun LocalModelsScreen(
                 deleteModelTarget = null
             },
             onDismiss = { deleteModelTarget = null },
+        )
+    }
+
+    if (showTuningDialog) {
+        LocalModelTuningDialog(
+            initialConfig = prefs.localModelConfig,
+            activeModelName = activeModel?.name,
+            isTesting = isTestingLocalModel,
+            testResult = localModelTestResult,
+            onDismiss = { showTuningDialog = false },
+            onSave = { updated -> viewModel.updateLocalModelConfig(updated) },
+            onReset = { viewModel.resetLocalModelConfig() },
+            onTest = { prompt, draft -> viewModel.testActiveLocalModel(prompt, draft) },
         )
     }
 }
